@@ -13,11 +13,13 @@ HB_IN0	equ	$F010
 HB_IN1	equ	$F011
 HB_DSW1	equ	$F012
 HB_REPLAY	equ	$F013	; nonzero: read the replay stream
+HB_IN0_N	equ	$F014	; live read_in0 count this frame; the host clears it
 IO_PTR	equ	$70	; dp, 24-bit: the next logged read
 
 read_in0
 	lda	HB_REPLAY
 	bne	io_take
+	inc	HB_IN0_N		; host uses the count; replay must not touch it
 	lda	HB_IN0
 	rts
 

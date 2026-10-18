@@ -642,6 +642,12 @@ Steps:
 
 Gate: in normal play every corpus frame fits one VBLANK. Exceptions are listed by name: level start and the maze draw may take two. Overruns in the arcade itself are covered in phase 2.5, under "Did normal play exceed a frame?".
 
+### Push-start screen
+
+`wait_start` in `lower/start.s` (game mode 2, step 1) is the screen that sits on "PUSH START BUTTON". Every frame it calls `show_credits` and then `draw_message` for message `$08` or `$09`. `show_credits` walks the CREDIT string and splits the BCD count into the two digit cells. `draw_message` stores every glyph and every color cell and `vid_log`s each store, with no compare against the byte already there. `LowerTiles` walks that log and skips the blit when the shadow already matches (the note at `:cell` in `iigs/lower_host.s`).
+
+The screen is idle, so the cost stays inside the frame. Leave this routine as it is. The same shape — rewrite unchanged text every frame, log every cell, then compare — is what to keep off a screen that is also moving actors. `attract` calls `show_credits` every frame while the marquee is running; that is the same call on a screen where the cost does land next to real work. The side HUD already redraws credits only when `G_CREDITS` changes (`LowerHud`).
+
 ### Audio
 
 Fills in [IIgs-Design.md](IIgs-Design.md) §5, which is TBD today.
@@ -650,7 +656,7 @@ The arcade uses Namco's WSG: three voices, each with a 4-bit volume and a freque
 
 The IIgs plays them on the Ensoniq DOC, through the sound GLU (`$C03C`–`$C03F`):
 
-- At startup, load the eight waveforms into DOC RAM. Each 32-nibble wave becomes 8-bit samples `$80 + (nib − 8) × 6` (`$50`–`$AA`), one cycle per 4 KB table, with each sample repeated 128 times. No sample byte may be `$00`, because zero stops a DOC oscillator.
+- At startup, load the eight waveforms into DOC RAM. Each 32-nibble wave is stretched onto `$01`–`$FF` from its own nibble span (lowest sample `$01`, highest `$FF`), one cycle per 4 KB table, with each sample repeated 128 times. No sample byte may be `$00`, because zero stops a DOC oscillator.
 - Give each arcade voice one free-running oscillator.
 - After each game frame, beside `LowerTiles`, an adapter reads the voice registers from the game bank. It sets each oscillator's table pointer from the wave select, its frequency from the WSG frequency, and its volume from the 4-bit volume. A voice is silent when its volume is 0 or sound is disabled. Registers are written only when they change, through a shadow, as the tile adapter does.
 - Frequency conversion depends on the DOC scan rate, which depends on how many oscillators are enabled. Take the formula from the IIgs Hardware Reference, check it against GSSquared's ENSONIQ emulation, and use a table or one multiply per voice.
@@ -662,7 +668,7 @@ Status: done (`iigs/lower_sound.s`; design in [IIgs-Design.md](IIgs-Design.md) �
 Answers to the open questions:
 
 - **Nearest sample.** Each wave is stretched over a 4 KB table, one cycle per table. The first version packed 8 cycles into a 256-byte table. A free-running oscillator wraps one entry short of its table, so that layout lost a sample every 8 cycles, which was audible as an extra buzz.
-- **Linear volume:** WSG 15 → DOC `$80` (`n × $80 / 15`). Three voices at full scale sum to `$180`.
+- **Volume:** WSG n → DOC `n × 4`, so arcade 15 is `$3C`.
 - **4 oscillators enabled:** about 149 kHz, set explicitly. The voices use oscillators 0–2, and 3 stays halted. The first version enabled 32 (26 kHz), which aliased any note above about 820 Hz.
 - **Resolution 3:** keeps the lowest game notes (F = `$80`) within 0.6% while the highest (F = `$9800`) fits 16 bits.
 

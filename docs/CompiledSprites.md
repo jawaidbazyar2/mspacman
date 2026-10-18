@@ -78,7 +78,7 @@ Pac-Man-only hooks in `cutscene2_sprites` / `cutscene3_sprites` are documented i
 
 | Use | Index | Table |
 |-----|-------|--------|
-| Life icon | `MSPAC_LIFE_SPR` (7) → `(7×2)×2` even parity | MsPacBlitTable (W closed mouth, `$2D`+H) |
+| Life icon | `MSPAC_LIFE_SPR` (6) → `(6×2)×2` even parity | MsPacBlitTable (W partial mouth, `$35`) |
 | Level fruit | `LEVEL` capped at 7 → `(type×2)×2` | FruitBlitTable |
 
 Score digits use **tiles**, not compiled sprites.
@@ -91,7 +91,7 @@ Score digits use **tiles**, not compiled sprites.
 |-----------|---------|-------------------|
 | 0–11 | Ms Pac: 4 dirs × 3 mouths | `$2F,$37,$2D,$34,$31,$33,$35,$36` + flips |
 | 12–23 | Pac-Man (Act 1 big Pac on ghost slots): dir×3 + mouth | `$1B,$19,$32,$1A,$2E` + flips |
-| 7 | HUD life icon (fixed slot) | same as W closed |
+| 6 | HUD life icon (fixed slot) | same as W partial (`$35`, the H-flip of `$37`) |
 
 Death spin (`$34–$3F` on pac slot) maps to poses `3,6,10,9,1,…` via `:spin` in `lower_host.s`, all within 0–11.
 

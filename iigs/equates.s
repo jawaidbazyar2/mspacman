@@ -182,7 +182,7 @@ HUD_FRUIT_Y    equ 28
 HUD_CREDIT_X   equ 8		; CREDIT nn / FREE PLAY, under the life icons
 HUD_CREDIT_Y   equ 58
 TEXT_DIGIT0    equ $30		; '0' in the text font (credit digits)
-MSPAC_LIFE_SPR equ 7		; dir W, mouth nearly shut ($2D+H) — HUD life icon
+MSPAC_LIFE_SPR equ 6		; dir W, mouth partially open ($35 = $37+H) — HUD life icon
 MAX_FRUIT_TYPE equ 7		; arcade j_8793 clamps level fruit at banana
 START_LIVES    equ 3
 SCORE_PERIOD   equ 300		; demo: +10 points every 300 frames

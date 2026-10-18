@@ -35,7 +35,7 @@ The Z80-focused C is in the source folder "c".
 
 # Phase 2.5: Lift to Idiomatic C
 
-The second converted that to “idiomatic C” i.e. the logic was function based instead of register-side-effect based. During this phase, again, there was a combo of old and new routines and we modified one routine at a time.
+Phase 2.5 converted the prior step's Z80-oriented C, to “idiomatic C” i.e. the logic was function based instead of register-side-effect based. During this phase, again, there was a combo of old and new routines and we modified one routine at a time.
 
 I kept the RAM layout identical, because otherwise the tests wouldn't work. So the RAM was modeled as a large C struct that was unioned with the bare RAM buffer. 
 

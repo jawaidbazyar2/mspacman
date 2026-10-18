@@ -53,6 +53,7 @@ from gen_wave_data import (  # noqa: E402
     TABLE_SIZE_CODE,
     doc_freq,
     doc_samples,
+    doc_volume,
     wave_page,
 )
 from shr_dump_png import PALETTE_BYTES, PIXEL_BYTES, shr_to_png  # noqa: E402
@@ -219,8 +220,8 @@ def doc_expected(rec: bytes) -> list[tuple[int, int, int]]:
         nib = [voice[0x10 + 5 * v + k] for k in range(5)]
         if v:
             nib[0] = 0
-        # VolScale in lower_sound.s: linear, WSG 15 -> DOC $80.
-        vol = (voice[0x15 + 5 * v] * 0x80) // 15 if on else 0
+        # VolScale in wave_data.s: WSG n -> DOC n*4, 15 -> $3C.
+        vol = doc_volume(voice[0x15 + 5 * v]) if on else 0
         out.append((doc_freq(nib), vol, wave_page(voice[5 + 5 * v]) << 8))
     return out
 

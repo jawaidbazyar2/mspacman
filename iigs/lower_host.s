@@ -62,6 +62,7 @@ G_IN0	equ	GAME+$F010
 G_IN1	equ	GAME+$F011
 G_DSW1	equ	GAME+$F012
 G_REPLAY	equ	GAME+$F013
+G_IN0_N	equ	GAME+$F014	; read_in0 calls this frame (iigs/lower_io.s)
 G_VID_FULL	equ	GAME+$F200	; video change log (lower/dp.s VID_*)
 G_VID_N	equ	GAME+$F202
 G_VID_LOG	equ	GAME+$F204
@@ -397,6 +398,17 @@ LowerInit
 * restores the voices), Open Apple-Q quits (carry set). Directions use any-key-down so a
 * held key holds the stick.
 *
+* The game reads that stick only from steer, and steer runs only when
+* she is about to move. An eaten frightened ghost skips it for the
+* whole points freeze; a dot pause and a clear speed-pattern bit skip
+* it too. The keyboard is sampled every frame anyway. StickAccount
+* counts last frame's read_in0 calls. In play, one is the rack switch
+* and one is the coin ports when credits are below $99; a steering
+* read is anything past that. A direction pressed on a frame with no
+* steering read stays in DirLatch until a frame that does steer, so
+* the turn is still there when she moves. A held key replaces the
+* latch. Replay does not count and does not use the latch.
+*
 * The keypad and the number row produce the same ASCII. KEYMOD bit 4
 * is set when the strobed key came from the keypad, so number-row 1,
 * 2 and 5 stay start and coin, and keypad 1 and 5 do not. That bit is
@@ -411,6 +423,9 @@ KS_PAD	equ	2		; numeric keypad only
 LowerKeys
 	php
 	sep	#$20
+	jsr	StickAccount
+	lda	#0
+	sta	>G_IN0_N
 	lda	#$FF
 	sta	>G_IN0
 	sta	>G_IN1
@@ -477,7 +492,8 @@ LowerKeys
 	inx
 	cpx	#:keys_end-:keys
 	bcc	]k
-:done	plp
+:done	jsr	StickMerge
+	plp
 	clc
 	rts
 :pause	lda	>KBDSTRB
@@ -510,6 +526,55 @@ LowerKeys
 	db	'2',$40,0,KS_MAIN	; start 2
 	db	$13,0,$10,KS_ANY	; Control-S: rack test
 :keys_end
+
+* Last frame's live reads. DirHold = 1 when play ran and steer did not.
+StickAccount
+	stz	|DirHold
+	lda	>G_REPLAY
+	bne	:out
+	lda	>G_MODE
+	cmp	#MODE_PLAY
+	bne	:out
+	lda	>G_LEVEL_STATE
+	cmp	#LEVEL_PLAYING
+	bne	:out
+	lda	>G_IN0_N
+	beq	:out			; CallFrame did not run (pause)
+	sec
+	sbc	#1			; playing() rack-test read
+	bcc	:out
+	pha
+	lda	>G_CREDITS
+	cmp	#$99			; free play ($FF) and 99 skip coin_inputs' read
+	pla
+	bcs	:nocoin
+	sec
+	sbc	#1
+	bcc	:out
+:nocoin	cmp	#1
+	bcs	:out			; steer read the stick
+	lda	#1
+	sta	|DirHold
+:out	rts
+
+* Direction bits of G_IN0 come from DirLatch. A pressed direction
+* replaces it; a centered stick keeps it while DirHold is set.
+StickMerge
+	lda	>G_IN0
+	and	#$0F
+	cmp	#$0F
+	beq	:idle
+	sta	|DirLatch
+	bra	:apply
+:idle	lda	|DirHold
+	bne	:apply
+	lda	#$0F
+	sta	|DirLatch
+:apply	lda	>G_IN0
+	and	#$F0
+	ora	|DirLatch
+	sta	>G_IN0
+	rts
 	mx	%00
 
 *------------------------------------------------------------------
@@ -791,6 +856,7 @@ LowerApplyTiles
 	mx	%00
 CREDIT_BIT	equ	$02
 MODE_PRESS_START	equ	2
+MODE_PLAY	equ	3
 LEVEL_PLAYING	equ	3		; level_state while the board is in play
 LEVEL_INTERMISSION	equ	32	; the act, and its tune, after the flash
 CoinSoundGate
@@ -1824,6 +1890,8 @@ RackMute	db	0
 KeyAscii	db	0
 KeyPad	db	0
 KeyNow	db	0		; key held this frame
+DirLatch	db	$0F		; IN0 direction bits remembered across skipped reads
+DirHold	db	0		; last frame did not steer; keep DirLatch if centered
 CreditOn	db	0	; effect channel 1's credit bit has been seen
 HoldTimer	db	0
 SH_HUD	ds	16	; score1 x3, hiscore x3, lives, level, credits, players, score2 x3

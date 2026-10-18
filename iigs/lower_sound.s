@@ -15,8 +15,8 @@
 *   wave   $5045+5v & 7, * $10 + $80 -> DOC $80+v
 *   freq   nibbles $5050+5v+k        -> DOC $00+v / $20+v (sum of FreqNib,
 *          saturating at $FFFF; voices 1 and 2 have no k = 0 nibble)
-*   vol    $5055+5v * $80 / 15 (15 -> $80), 0 when $5001 bit 0
-*          is clear -> DOC $40+v
+*   vol    VolScale[$5055+5v]: WSG n -> DOC n*4 ($00..$3C),
+*          and 0 when $5001 bit 0 is clear -> DOC $40+v
 *
 * The oscillators never stop; a silent voice is volume 0.
 *
@@ -232,7 +232,7 @@ LowerSound
 	rep	#$20
 	tay
 	sep	#$20
-	lda	|VolScale,y		; 15 -> $80
+	lda	|VolScale,y		; n -> n*4, 15 -> $3C
 :setvol	ldx	<SD_V
 	cmp	|SndVol,x
 	beq	:wave
@@ -367,10 +367,7 @@ DocPoke
 	sta	>SOUNDDATA
 	rts
 
-* WSG volume 0-15 -> DOC volume. n * $80 / 15, so 15 is $80.
-VolScale
-	db	$00,$08,$11,$19,$22,$2A,$33,$3B
-	db	$44,$4C,$55,$5D,$66,$6E,$77,$80
+* VolScale (WSG 0..15 -> DOC volume) is generated in wave_data.s.
 
 * Last values written per oscillator; $FF/$FFFF until SoundInit's
 * first frame writes them all.
