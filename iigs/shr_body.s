@@ -7,10 +7,41 @@
 *   palettes $9E00–$9FFF (16 palettes × 32 bytes; we use palette 0)
 *
 
+SavedLangSel	db	0
+SavedSpeed	db	0
+SavedVideo	db	0
+SavedShadow	db	0
+SavedBorder	db	0
+
 InitSHR
 	php
 	sep	#$30
+	do	BUILD_GSOS
+* The loader owns the disk controller. Leave it untouched.
+	lda	>NEWVIDEO
+	sta	|SavedVideo
+	lda	>SHADOW
+	sta	|SavedShadow
+	lda	>BORDCOLOR
+	and	#$0F
+	sta	|SavedBorder
+	else
+* The injected build takes over directly from the ROM. Boot can be
+* polling a 5.25 drive at 1 MHz. Release the IWM and the FPI speed
+* latch. The drive itself can coast for another second.
+	lda	>MOTOROFF
+	fin
+	lda	>SPEED
+	sta	|SavedSpeed
+	ora	#$80
+	sta	>SPEED
+* One game tick per 60 Hz VBL. Keep the selected character set intact.
+	lda	>LANGSEL
+	sta	|SavedLangSel
+	and	#$EF
+	sta	>LANGSEL
 	lda	#$C1
+EnableSHR
 	sta	>NEWVIDEO
 	sta	>TXTCLR
 	lda	#BRD_VBL
@@ -21,31 +52,46 @@ InitSHR
 	lda	#$B7
 	sta	>SHADOW
 	rep	#$30
-	lda	#$0000
+	jsr	BlackPalette		; hide the old screen and the title unpack
+* Keep the VGC's old per-line interrupt enables and palette selectors
+* before selecting 320 mode, fill off, palette 0 for every line.
+	sep	#$30
+	ldx	#0
+]scb	lda	>SHR_SCB,x		; old shadow and VGC RAM can differ
+	sta	|SavedShadowSCB,x
+	lda	>$E19D00,x
+	sta	|SavedSCB,x
+	lda	#0
+	sta	>SHR_SCB,x
+	inx
+	bne	]scb			; 256 bytes $9D00–$9DFF
+	plp
+	rts
+
+	mx	%00
+BlackPalette
+	lda	#0
+	ldx	#30
+]black	sta	>SHR_PALETTE,x
+	dex
+	dex
+	bpl	]black
+	rts
+
+InitPlayfield
+* The title is finished with the backing store. Start the game with
+* a clear screen and strip in both live play and the replay harness.
+	lda	#0
 	ldx	#SHR_PIXEL_BYTES-2
 ]clr	sta	>SHR_PIXELS,x
 	dex
 	dex
 	bpl	]clr
-* Zero PF backing strip (long BCK_PIXELS, stride S_BCK) before DrawMaze.
-* Use CPX end (not BPL) — count is >$8000 so BPL would abort early.
-	ldx	#0
+	ldx	#BCK_CLEAR_BYTES-2
 ]bck	sta	>BCK_PIXELS,x
-	inx
-	inx
-	cpx	#BCK_CLEAR_BYTES
-	bcc	]bck
-* SCB: 320 mode, fill off, palette 0 for every scanline ($00)
-	sep	#$30
-	lda	#$00
-	ldx	#0
-]scb	sta	>SHR_SCB,x
-	inx
-	bne	]scb			; 256 bytes $9D00–$9DFF
-	jsr	LoadPalette
-	plp
-	rts
-
+	dex
+	dex
+	bpl	]bck
 LoadPalette
 * Palette 0 at $01/9E00 (32 bytes). With shadowing on, do not poke $E1.
 * |PalTable forces absolute (not DP): table may sit below $0100 in bank $02.

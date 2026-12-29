@@ -168,7 +168,7 @@ LOWER_HDRS := $(wildcard $(LOWER_DIR)/*.h) $(wildcard $(LOWER_DIR)/host/*.h)
 LOWER_CFLAGS := -std=c11 -O2 -Wall -Wextra -Wconversion -fno-strict-aliasing \
 	-I $(LOWER_DIR) -I $(LOWER_DIR)/host -include $(LOWER_DIR)/host/hook.h \
 	$(SDL_CFLAGS)
-LOWER_CXXFLAGS := -std=c++17 -O2 -w -I $(LOWER_DIR)/host/shim -I $(GS2_SRC) \
+LOWER_CXXFLAGS := -std=c++17 -O2 -fPIC -w -DGS2_FETCH_CACHE_MODE=1 -I $(LOWER_DIR)/host/shim -I $(GS2_SRC) \
 	-I $(LOWER_DIR)/host $(SDL_CFLAGS)
 LOWER_CORE_OBJS := $(LOWER_BUILD)/cpu65.o $(LOWER_BUILD)/gs2cpu.o
 LOWER_C_SRCS := $(foreach f,$(LOWER_LOGIC) $(LOWER_HOSTC),$(LOWER_DIR)/$(f).c) \
@@ -182,11 +182,13 @@ $(LOWER_DIR)/entries.s $(LOWER_DIR)/host/entries.h $(LOWER_DIR)/entry_ids.s: $(L
 	python3 py/gen_lower_entries.py
 
 $(LOWER_BUILD)/cpu65.o: $(LOWER_DIR)/host/cpu65.cpp $(LOWER_DIR)/host/l65.h \
-		$(LOWER_DIR)/host/shim/NClock.hpp | $(LOWER_BUILD)
-	c++ $(LOWER_CXXFLAGS) -c -o $@ $<
+		$(LOWER_DIR)/host/shim/NClock.hpp Makefile | $(LOWER_BUILD)
+	$(CXX) $(LOWER_CXXFLAGS) -MMD -MP -c -o $@ $<
 
-$(LOWER_BUILD)/gs2cpu.o: $(GS2_SRC)/cpu.cpp | $(LOWER_BUILD)
-	c++ $(LOWER_CXXFLAGS) -c -o $@ $<
+$(LOWER_BUILD)/gs2cpu.o: $(GS2_SRC)/cpu.cpp $(LOWER_DIR)/host/shim/NClock.hpp Makefile | $(LOWER_BUILD)
+	$(CXX) $(LOWER_CXXFLAGS) -MMD -MP -c -o $@ $<
+
+-include $(LOWER_CORE_OBJS:.o=.d)
 
 $(LOWER_BIN): $(LOWER_ASM) $(LOWER_DIR)/entries.s $(MERLIN32) | $(LOWER_BUILD)
 	rm -f $(LOWER_DIR)/lower.bin $(LOWER_DIR)/error_output.txt $(LOWER_DIR)/*_Error.txt
@@ -517,7 +519,27 @@ LOWER_IIGS_SESSIONS ?= corpus/c-shakedown corpus/c-attract corpus/c-play1
 LOWER_IIGS_FRAMES ?= 600
 lower-iigs-check: iigs-lower
 	PYTHONPATH=$(GS2_PY) python3 py/gs2_lower_check.py --gs2 $(GSSQUARED) \
-		--frames $(LOWER_IIGS_FRAMES) $(LOWER_IIGS_SESSIONS)
+		--images $(IIGS_BUILD) --frames $(LOWER_IIGS_FRAMES) $(LOWER_IIGS_SESSIONS)
+
+# Run the same images on the CPU core to count cycles by border phase.
+.PHONY: lower-iigs-profile
+IIGS_PROFILE_LIB := $(LOWER_BUILD)/iigs_profile.so
+IIGS_PROFILE_SESSIONS ?= corpus/c-*
+$(IIGS_PROFILE_LIB): lower/host/iigs_profile.cpp $(LOWER_CORE_OBJS)
+	$(CXX) $(LOWER_CXXFLAGS) -shared -o $@ $< $(LOWER_CORE_OBJS)
+
+lower-iigs-profile: iigs-lower $(IIGS_PROFILE_LIB)
+	PYTHONPATH=$(GS2_PY) python3 -u py/iigs_profile.py --lib $(IIGS_PROFILE_LIB) \
+		--images $(IIGS_BUILD) $(IIGS_PROFILE_ARGS) $(IIGS_PROFILE_SESSIONS)
+
+# Replay at normal video speed and count refreshes between active frames.
+.PHONY: lower-iigs-timing
+IIGS_TIMING_SESSIONS ?= corpus/c-shakedown
+IIGS_TIMING_FRAMES ?= 0
+lower-iigs-timing: iigs-lower
+	SDL_VIDEO_DRIVER=dummy SDL_RENDER_DRIVER=software SDL_AUDIO_DRIVER=dummy \
+		PYTHONPATH=$(GS2_PY) python3 -u py/gs2_lower_check.py --gs2 $(GSSQUARED) \
+		--images $(IIGS_BUILD) --timing --frames $(IIGS_TIMING_FRAMES) $(IIGS_TIMING_SESSIONS)
 
 # Play it: spawn GSSquared with the lowered game and leave it running.
 iigs-lower-demo: iigs-lower
@@ -542,6 +564,17 @@ IIGS_GSOS_TEMPLATE := assets/template.2mg
 IIGS_LOWER_GSOS_STAGE := $(IIGS_LOWER_STAGE)/gsos
 GSOS_PROD ?= 0
 IIGS_LOWER_GSOS_MODE := $(IIGS_BUILD)/gsos_mode
+DJPEG ?= djpeg
+
+$(GFX_DIR)/title: iigs/title.cpp Makefile
+	mkdir -p $(GFX_DIR)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -o $@ $<
+
+$(GFX_DIR)/title.shr: ms-pacman-glass-marquee-full.jpg $(GFX_DIR)/title
+	"$(DJPEG)" -pnm $< | $(GFX_DIR)/title $@
+
+$(GFX_DIR)/title.bin: $(GFX_DIR)/title.shr py/pack_title.py
+	python3 py/pack_title.py $< $@
 
 # Rewritten only when GSOS_PROD changes, so switching modes reassembles.
 $(IIGS_LOWER_GSOS_MODE): FORCE | $(IIGS_BUILD)
@@ -551,7 +584,7 @@ FORCE:
 
 $(IIGS_LOWER_GSOS): $(LOWER_ASM) $(LOWER_DIR)/entries.s $(LOWER_DIR)/entry_ids.s \
 		$(wildcard $(IIGS_DIR)/*.s) $(IIGS_WAVE_DATA) $(BIN) $(GFX_BINS) py/omf_fix_align.py \
-		$(IIGS_LOWER_GSOS_MODE) $(MERLIN32) | $(IIGS_BUILD)
+		$(IIGS_LOWER_GSOS_MODE) $(GFX_DIR)/title.bin $(MERLIN32) | $(IIGS_BUILD)
 	rm -rf $(IIGS_LOWER_GSOS_STAGE)
 	mkdir -p $(IIGS_LOWER_GSOS_STAGE)/game $(IIGS_LOWER_GSOS_STAGE)/host
 	cp $(LOWER_DIR)/*.s $(IIGS_LOWER_GSOS_STAGE)/game/
@@ -565,7 +598,7 @@ $(IIGS_LOWER_GSOS): $(LOWER_ASM) $(LOWER_DIR)/entries.s $(LOWER_DIR)/entry_ids.s
 			echo "error: lower_a000.bin is $$sz bytes (must fit \$$A000-\$$EFFF)"; exit 1; \
 		fi
 	cp $(IIGS_DIR)/*.s $(LOWER_DIR)/entry_ids.s $(BIN) $(GFX_BINS) \
-		$(IIGS_LOWER_GSOS_STAGE)/game/lower_a000.bin $(IIGS_LOWER_GSOS_STAGE)/host/
+		$(GFX_DIR)/title.bin $(IIGS_LOWER_GSOS_STAGE)/game/lower_a000.bin $(IIGS_LOWER_GSOS_STAGE)/host/
 	@if [ "$(GSOS_PROD)" = 1 ]; then \
 		sed -i '' 's/^GSOS_PROD      equ 0/GSOS_PROD      equ 1/' $(IIGS_LOWER_GSOS_STAGE)/host/mem_gsos.s && \
 		grep -q '^GSOS_PROD      equ 1' $(IIGS_LOWER_GSOS_STAGE)/host/mem_gsos.s && \

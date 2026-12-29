@@ -21,63 +21,81 @@ rom_random
 	lda	|$0000,x
 	rts
 
-* lift_random_byte: state = state * 1664525 + 1013904223 on the host
-* block's 32-bit state, and its high byte. -> A.
-* 1664525 = $0019660D, 1013904223 = $3C6EF35F.
+* lift_random_byte: same 32-bit generator as board.c. Multiply each
+* byte by the constant once via the table, then add at byte offsets
+* 0, 1, 2, 3. Discard only bits past bit 31. T8 holds the caller's
+* maze pointer and must survive. -> A = high byte of the new state.
 lift_random_byte
 	rep	#$20
-	lda	HB_RAND+2	; high(state) * $660D, low 16 bits
-	sta	T0
-	lda	#$660D
+	lda	HB_RAND+2
 	sta	T2
-	jsr	mul16
-	lda	T4
-	sta	T12
-	lda	HB_RAND		; low(state) * $0019, low 16 bits
+	lda	HB_RAND
 	sta	T0
-	lda	#$0019
-	sta	T2
-	jsr	mul16
-	lda	T4
+	phb
+	phk
+	plb			; table lives in the code bank
+
+	and	#$00FF
+	asl
+	asl
+	tax
+	lda	|RandProducts,x
 	clc
-	adc	T12
-	sta	T12
-	lda	HB_RAND		; low(state) * $660D, all 32 bits
-	sta	T0
-	lda	#$660D
-	sta	T2
-	jsr	mul16
-	lda	T4
+	adc	#$F35F		; add 1013904223 ($3C6EF35F)
+	sta	T4
+	lda	|RandProducts+2,x
+	adc	#$3C6E
+	sta	T6
+
+	lda	T1
+	and	#$00FF
+	asl
+	asl
+	tax
+	lda	|RandProducts,x
 	clc
-	adc	#$F35F
+	adc	T5		; bits 8..23
+	sta	T5
+	sep	#$20
+	lda	|RandProducts+2,x
+	adc	T7		; propagate carry to bits 24..31
+	sta	T7
+
+	rep	#$20
+	lda	T2
+	and	#$00FF
+	asl
+	asl
+	tax
+	lda	|RandProducts,x
+	clc
+	adc	T6		; bits 16..31
+	sta	T6
+
+	lda	T2
+	xba
+	and	#$00FF
+	asl
+	asl
+	tax
+	sep	#$20
+	lda	|RandProducts,x
+	clc
+	adc	T7		; bits 24..31
+	sta	T7
+	plb
+	rep	#$20
+	lda	T4
 	sta	HB_RAND
 	lda	T6
-	adc	#$3C6E
-	clc
-	adc	T12
 	sta	HB_RAND+2
 	sep	#$20
-	lda	HB_RAND+3
+	xba
 	rts
 
-* T0 (16) * T2 (16) -> T4..T7 (32). Called and returns with M=0.
-* Changes T0 and Y.
-mul16
-	mx	%00
-	stz	T4
-	stz	T6
-	ldy	#16
-:bit	asl	T4
-	rol	T6
-	asl	T0
-	bcc	:next
-	clc
-	lda	T4
-	adc	T2
-	sta	T4
-	bcc	:next
-	inc	T6
-:next	dey
-	bne	:bit
-	rts
-	mx	%10
+RandProducts
+]n	=	0
+	lup	256
+	adrl	]n*1664525
+]n	=	]n+1
+	--^

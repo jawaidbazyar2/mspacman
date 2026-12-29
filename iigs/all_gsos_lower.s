@@ -17,6 +17,8 @@
 	put	entry_ids.s
 	put	gsos_entry.s
 	put	lower_host.s
+	put	joystick.s
+	put	title.s
 	put	lower_sound.s
 	put	shr_body.s
 	put	render_body.s

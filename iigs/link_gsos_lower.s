@@ -20,7 +20,7 @@
 	sna	Game
 
 * Segment 3: BCK strip
-	asm	seg_bck.s
+	asm	seg_bck_lower.s
 	ds	0
 	knd	#$1101
 	ali	None

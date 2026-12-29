@@ -37,6 +37,65 @@ static int call(const char *name, L65Regs *r)
 	return 0;
 }
 
+/* Exercise both bytes independently, including off-maze positions and
+ * distances large enough for the sum of squares to wrap. The self-test
+ * board has zero ROM and RAM, so every direction step is (0,0), every
+ * tile is open, and best_dir tries the same distance three times. */
+static int check_coords(Board *board)
+{
+	WorkRam *ram = work_ram(board->mem);
+	for (unsigned w = 0; w < 65536; w++) {
+		unsigned x = w >> 8, y = w & 255u;
+		L65Regs r = { 0, (uint16_t)w, 0 };
+		if (call("pos_to_tile", &r))
+			return 1;
+		if (r.x != (((x / 8 + 0x1E) << 8) | (y / 8 + 0x20))) {
+			fprintf(stderr, "selftest: pos_to_tile(%04X) gave %04X\n", w, r.x);
+			return 1;
+		}
+		r.x = (uint16_t)w;
+		if (call("tile_cell", &r))
+			return 1;
+		if (r.x != 0x4040 + (x % 32) * 32 + (uint8_t)(y - 0x20)) {
+			fprintf(stderr, "selftest: tile_cell(%04X) gave %04X\n", w, r.x);
+			return 1;
+		}
+		for (unsigned end = 0; end <= 255; end += 255) {
+			L65Regs path = { 0, (uint16_t)(end * 257), (uint16_t)w };
+			int dx = (int)x - (int)end, dy = (int)y - (int)end;
+			if (call("best_dir", &path))
+				return 1;
+			uint16_t d = (uint16_t)(ram->path_min_dist_lo | ram->path_min_dist_hi << 8);
+			if (d != (uint16_t)(dx * dx + dy * dy) || (path.a & 255u) != 3) {
+				fprintf(stderr, "selftest: best_dir from %02X%02X to %04X gave "
+					"distance %04X, direction %u\n", end, end, w, d, path.a & 255u);
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+
+static int check_random(Board *board)
+{
+	/* Every table index in every byte position, then a stream of mixed bytes. */
+	for (unsigned i = 0; i < 256 + 4096; i++) {
+		if (i < 256)
+			board->rand_state = i * 0x01010101u;
+		uint32_t state = board->rand_state;
+		uint32_t want = state * LIFT_RAND_MUL + LIFT_RAND_ADD;
+		L65Regs r = { 0, 0, 0 };
+		if (call("lift_random_byte", &r))
+			return 1;
+		if (board->rand_state != want || (r.a & 255u) != (want >> 24)) {
+			fprintf(stderr, "selftest: random state %08X became %08X, returned %02X, "
+				"expected %08X\n", state, board->rand_state, r.a & 255u, want);
+			return 1;
+		}
+	}
+	return 0;
+}
+
 int lower_selftest(void)
 {
 	static Board board;
@@ -44,6 +103,8 @@ int lower_selftest(void)
 
 	board_init(&board);
 	g_lower_board = &board;
+	if (check_coords(&board) || check_random(&board))
+		return 1;
 
 	for (unsigned a = 0; a < 256; a += 37) {
 		for (unsigned x = 0; x < 256; x += 41) {

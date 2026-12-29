@@ -34,11 +34,113 @@ GLU_RAM_INC	equ	$60	; SOUNDCTL: DOC RAM, auto-increment
 
 SD_V	equ	$58	; voice = oscillator number
 SD_X	equ	$5A	; voice * 5: its offset in the voice registers
-SD_K	equ	$5C	; frequency nibble index
-SD_T	equ	$5E
 SD_ACC	equ	$60	; 32 bits: D in 24.8
 
-* Load the waves, halt every oscillator, enable 4, start 0-2.
+* The DOC can generate interrupts on any oscillator. Its register RAM
+* is dynamic: rows outside the game's four-oscillator scan decay. Save
+* every programmable row before reducing the scan count. Both routines
+* run under SEI with DBR = host. The GLU reads one transfer behind.
+SaveSound
+	php
+	sep	#$30
+	jsr	GluWait
+	lda	>SOUNDCTL
+	and	#$60
+	sta	|SavedGlu
+	lda	>SOUNDADRL
+	sta	|SavedAddr
+	lda	>SOUNDADRH
+	sta	|SavedAddr+1
+	jsr	GluRegs
+	ldy	#$BF
+]stop	jsr	DocPeek
+	sta	|SavedDoc,y
+	lda	#1
+	jsr	DocPoke
+	dey
+	cpy	#$A0
+	bcs	]stop
+	ldy	#$E0			; acknowledge any already presented request
+	jsr	DocPeek
+	ldy	#$E1
+	jsr	DocPeek
+	sta	|SavedCount
+	ldy	#$DF
+]save	jsr	DocPeek
+	sta	|SavedDoc,y
+	jsr	NextDocReg
+	bcc	]save
+	plp
+	rts
+
+* Halt the game voices and refresh even the unscanned control rows
+* before increasing the count. Re-arm the saved interrupt enables last.
+RestoreSound
+	php
+	sep	#$30
+	jsr	GluWait
+	jsr	GluRegs
+	ldy	#$BF
+]stop	lda	#1
+	jsr	DocPoke
+	dey
+	cpy	#$A0
+	bcs	]stop
+	ldy	#$DF
+]regs	lda	|SavedDoc,y
+	jsr	DocPoke
+	jsr	NextDocReg
+	bcc	]regs
+	ldy	#$E1
+	lda	|SavedCount
+	jsr	DocPoke
+	ldy	#$BF
+]ctrl	lda	|SavedDoc,y
+	jsr	DocPoke
+	dey
+	cpy	#$A0
+	bcs	]ctrl
+	jsr	GluWait
+	lda	|SavedAddr
+	sta	>SOUNDADRL
+	lda	|SavedAddr+1
+	sta	>SOUNDADRH
+	lda	>SYS_VOL
+	and	#$0F
+	ora	|SavedGlu
+	sta	>SOUNDCTL
+	plp
+	rts
+
+* Y is an 8-bit register number. Skip controls (handled separately)
+* and the read-only sample latches. Carry set after register zero.
+NextDocReg
+	dey
+	cpy	#$BF
+	bne	:data
+	ldy	#$9F
+:data	cpy	#$7F
+	bne	:end
+	ldy	#$5F
+:end	cpy	#$FF
+	rts
+
+DocPeek
+	jsr	GluWait
+	tya
+	sta	>SOUNDADRL
+	lda	>SOUNDDATA
+	jsr	GluWait
+	lda	>SOUNDDATA
+	rts
+
+SavedDoc	ds	$E0
+SavedCount	db	0
+SavedAddr	ds	2
+SavedGlu	db	0
+
+* Load the waves, enable 4 oscillators, start 0-2.
+	mx	%00
 SoundInit
 	php
 	sep	#$20
@@ -63,14 +165,8 @@ SoundInit
 	cpy	#8*32
 	bne	]smp
 
-	sei
+	jsr	GluWait
 	jsr	GluRegs
-	ldy	#$A0+31
-]halt	lda	#$01
-	jsr	DocPoke
-	dey
-	cpy	#$A0
-	bcs	]halt
 	ldy	#$E1
 	lda	#DOC_OSCS_E1
 	jsr	DocPoke
@@ -124,6 +220,23 @@ SoundInit
 	plp
 	rts
 
+* Add the 24.8 frequency contribution of one nibble. X stays on this
+* voice's five-byte stride. Only voice zero has the low nibble.
+FREQADD	MAC
+	lda	>G_VOICE+$10+]1,x
+	and	#$000F
+	asl
+	asl
+	tay
+	lda	|]2,y
+	clc
+	adc	<SD_ACC
+	sta	<SD_ACC
+	lda	|]2+2,y
+	adc	<SD_ACC+2
+	sta	<SD_ACC+2
+	<<<
+
 * Mirror the voice registers into the DOC, writing what changed. With
 * $5001 and $5044-$505F as last frame left them, the DOC is untouched.
 LowerSound
@@ -132,70 +245,52 @@ LowerSound
 	sep	#$20
 	lda	>G_SOUND_ON
 	cmp	|SndOn
+	beq	:same
+	brl	:chg
+:same	rep	#$20
+]off	=	30
+	lup	14
+	lda	>G_VOICE+]off
+	cmp	|SndRegs+]off
 	bne	:chg
-	rep	#$20
-	ldx	#26
-]same	lda	>G_VOICE+4,x
-	cmp	|SndRegs+4,x
-	bne	:chg
-	dex
-	dex
-	bpl	]same
+]off	=	]off-2
+	--^
 	plp
 	rts
-:chg	sei
-	sep	#$20
+* Scan-line IRQs never touch the GLU. Keep paddle timing independent
+* of how many of the three voices have to be updated.
+:chg	sep	#$20
 	jsr	GluWait
 	jsr	GluRegs
 	rep	#$30
 	stz	<SD_V
 	stz	<SD_X
-* The voice's nibbles are within the three words at $5050+5v.
+* $5055, $505A and $505F are volumes. Checking just the frequency
+* bytes avoids recomputing two pitches on a single volume change.
 ]voice	ldx	<SD_X
+	lda	<SD_V
+	bne	:upper
 	lda	>G_VOICE+$10,x
-	cmp	|SndRegs+$10,x
+	eor	|SndRegs+$10,x
+	and	#$00FF
 	bne	:sum
-	lda	>G_VOICE+$12,x
-	cmp	|SndRegs+$12,x
+:upper	lda	>G_VOICE+$11,x
+	cmp	|SndRegs+$11,x
 	bne	:sum
-	lda	>G_VOICE+$14,x
-	cmp	|SndRegs+$14,x
+	lda	>G_VOICE+$13,x
+	cmp	|SndRegs+$13,x
 	bne	:sum
 	brl	:vol
 :sum	lda	#$0080			; round D to nearest
 	sta	<SD_ACC
 	stz	<SD_ACC+2
 	lda	<SD_V
-	beq	:k
-	lda	#1			; voices 1 and 2 start at nibble 1
-:k	sta	<SD_K
-]nib	lda	<SD_X
-	clc
-	adc	<SD_K
-	tax
-	lda	>G_VOICE+$10,x
-	and	#$000F
-	sta	<SD_T
-	lda	<SD_K
-	asl
-	asl
-	asl
-	asl
-	ora	<SD_T			; k * 16 + nibble
-	asl
-	asl
-	tay
-	lda	|FreqNib0,y
-	clc
-	adc	<SD_ACC
-	sta	<SD_ACC
-	lda	|FreqNib0+2,y
-	adc	<SD_ACC+2
-	sta	<SD_ACC+2
-	inc	<SD_K
-	lda	<SD_K
-	cmp	#5
-	bcc	]nib
+	bne	:four
+	FREQADD	0;FreqNib0
+:four	FREQADD	1;FreqNib1
+	FREQADD	2;FreqNib2
+	FREQADD	3;FreqNib3
+	FREQADD	4;FreqNib4
 
 	lda	<SD_V
 	asl
@@ -274,12 +369,13 @@ LowerSound
 	cmp	#3
 	bcs	:done
 	jmp	]voice
-:done	ldx	#26
-]copy	lda	>G_VOICE+4,x
-	sta	|SndRegs+4,x
-	dex
-	dex
-	bpl	]copy
+:done
+]off	=	30
+	lup	14
+	lda	>G_VOICE+]off
+	sta	|SndRegs+]off
+]off	=	]off-2
+	--^
 	sep	#$20
 	lda	>G_SOUND_ON
 	sta	|SndOn
@@ -293,7 +389,6 @@ LowerSound
 * the resume.
 SoundMute
 	php
-	sei
 	sep	#$20
 	rep	#$10
 	jsr	GluWait
@@ -311,30 +406,6 @@ SoundMute
 	stz	|SndVol+2
 	lda	#$FF
 	sta	|SndOn
-	plp
-	rts
-
-* Quiet and halt oscillators 0-2 (on quit).
-SoundOff
-	php
-	sei
-	sep	#$20
-	rep	#$10
-	jsr	GluWait
-	jsr	GluRegs
-	ldx	#2
-]o	txa
-	ora	#$40
-	tay
-	lda	#0
-	jsr	DocPoke			; $40+o: volume 0
-	tya
-	eor	#$40!$A0
-	tay
-	lda	#$01
-	jsr	DocPoke			; $A0+o: halt
-	dex
-	bpl	]o
 	plp
 	rts
 

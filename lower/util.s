@@ -80,7 +80,7 @@ vid_log4
 	mx	%10
 	rts
 
-* The I/O versions store through (T12): an indexed store reads its target
+* The I/O fill stores through (T12): an indexed store reads its target
 * first, and a read of IN0/IN1 consumes replay input.
 
 * io_fill: Y bytes (1-255) of value A to game-bank X. Changes T12-T13.
@@ -91,21 +91,6 @@ iofill
 	inc	T12
 	sep	#$20
 	dey
-	bne	:l
-	rts
-
-* io_copy: A bytes (1-255) from game-bank X to game-bank Y.
-* Changes T12-T14.
-iocopy
-	sty	T12
-	sta	T14
-:l	lda	|$0000,x
-	sta	(T12)
-	inx
-	rep	#$20
-	inc	T12
-	sep	#$20
-	dec	T14
 	bne	:l
 	rts
 

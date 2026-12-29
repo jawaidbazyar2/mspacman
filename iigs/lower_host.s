@@ -61,7 +61,7 @@ G_HB	equ	GAME+$F000
 G_IN0	equ	GAME+$F010
 G_IN1	equ	GAME+$F011
 G_DSW1	equ	GAME+$F012
-G_REPLAY	equ	GAME+$F013
+G_REPLAY	equ	GAME+$F013	; 0 live, 1 fast replay, 2 replay with VBL
 G_IN0_N	equ	GAME+$F014	; read_in0 calls this frame (iigs/lower_io.s)
 G_VID_FULL	equ	GAME+$F200	; video change log (lower/dp.s VID_*)
 G_VID_N	equ	GAME+$F202
@@ -113,12 +113,22 @@ GameEnter
 	rts
 :dp
 	fin
-	jsr	InitSHR
+* Keep the loader's I flag on the stack across the game. All toolbox
+* calls are complete and both the game and renderer use a real stack.
+	php
+	sei
+	jsr	InitSHR			; establish $E1 bank latch before INTMGRV
+	jsr	InstallIRQ
+	jsr	SaveSound
+	jsr	SoundInit
+	do	BUILD_GSOS
+	jsr	ShowTitle
+	fin
+	jsr	InitPlayfield
 	jsr	InitRowAddr
 	jsr	InitHUD
 	jsr	DrawHudChrome
 	jsr	LowerInit
-	jsr	SoundInit
 	jsr	WaitVBL
 
 MainLoop
@@ -212,7 +222,7 @@ MainLoop
 	lda	#ACT_OY
 	jsr	SortActorsByY		; yellow
 	lda	>G_REPLAY
-	and	#$00FF
+	and	#1
 	beq	:vbl
 	brl	MainLoop
 :vbl	jsr	WaitVBL			; black
@@ -230,16 +240,30 @@ MainLoop
 :exit	jmp	ExitDemo
 
 ExitDemo
-	jsr	SoundOff
+	sei
+	jsr	RestoreIRQ
+	jsr	RestoreSound
 	sep	#$30
-	lda	#0
-	jsr	SetBorder
-	lda	#$41
-	sta	>NEWVIDEO
-	lda	>KBDSTRB
 	do	BUILD_GSOS
-	rep	#$30
-	jmp	QuitGSOS
+	lda	|SavedBorder
+	sta	>BORDCOLOR
+	lda	|SavedShadow
+	sta	>SHADOW
+	lda	|SavedVideo
+	else
+	lda	#0
+	sta	>BORDCOLOR
+	lda	#$41
+	fin
+	sta	>NEWVIDEO
+	lda	|SavedLangSel
+	sta	>LANGSEL
+	lda	|SavedSpeed
+	sta	>SPEED
+	lda	>KBDSTRB
+	plp				; interrupts safe again, original M/X and I
+	do	BUILD_GSOS
+	rts				; back to QuitGSOS with the loader's stack
 	else
 	sec
 	xce
@@ -395,8 +419,8 @@ LowerInit
 * are the start buttons, Control-S is the rack test (clears the
 * board; the main loop mutes the DOC until the intermission), Esc
 * pauses and mutes the DOC (the first LowerSound after the resume
-* restores the voices), Open Apple-Q quits (carry set). Directions use any-key-down so a
-* held key holds the stick.
+* restores the voices), Open Apple-Q quits (carry set). Control-J selects paddles 0/1,
+* Control-K returns to keyboard steering.
 *
 * The game reads that stick only from steer, and steer runs only when
 * she is about to move. An eaten frightened ghost skips it for the
@@ -414,21 +438,33 @@ LowerInit
 * 2 and 5 stay start and coin, and keypad 1 and 5 do not. That bit is
 * valid only while the strobe is set. KBDSTRB clears it, and KEYMOD
 * then reads as the live modifiers with the keypad bit gone, so the
-* pair is kept in KeyAscii/KeyPad for as long as the key is held.
+* pair is kept in KeyAscii/KeySource for as long as the key is held.
 *------------------------------------------------------------------
 KS_ANY	equ	0		; either keyboard
 KS_MAIN	equ	1		; number row / letters, not the keypad
 KS_PAD	equ	2		; numeric keypad only
 	mx	%10
 LowerKeys
-	php
-	sep	#$20
+* Enter and leave M8/X16. SelectStick changes I across frame boundaries.
 	jsr	StickAccount
 	lda	#0
 	sta	>G_IN0_N
 	lda	#$FF
 	sta	>G_IN0
 	sta	>G_IN1
+* ADB can re-strobe the key that dismissed the card. Ignore repeats
+* until release, but accept a different key immediately.
+	lda	|TitleKey
+	beq	:read
+	lda	>KBD
+	ora	#$80
+	cmp	|TitleKey
+	bne	:clear
+	lda	>KBDSTRB
+	bpl	:clear
+	brl	:done
+:clear	stz	|TitleKey
+:read
 	lda	>KBD
 	bpl	:akd
 	and	#$7F
@@ -440,7 +476,7 @@ LowerKeys
 	cmp	#'q'
 	bne	:case
 :qq	pha
-	lda	>BUTN0
+	lda	>KEYMOD			; modifiers latched with Q, before KBDSTRB
 	asl				; Open Apple (bit 7) into carry
 	pla
 	bcc	:case			; plain Q is not quit
@@ -451,7 +487,19 @@ LowerKeys
 :kst	sta	|KeyAscii
 	lda	>KEYMOD
 	and	#KEYMOD_PAD
-	sta	|KeyPad
+	sta	|KeySource
+	lda	|KeyAscii
+	and	#$7E
+	cmp	#$0A
+	bne	:akd
+	lda	>KEYMOD
+	and	#KEYMOD_CTRL
+	beq	:akd
+	lda	#$80
+	sta	|KeySource		; suppress the held command until a new key
+	lda	|KeyAscii
+	eor	#$0B			; ^J = 1, ^K = 0
+	jsr	SelectStick
 :akd	lda	>KBDSTRB
 	bpl	:done
 	and	#$7F
@@ -461,8 +509,10 @@ LowerKeys
 :upper	sta	|KeyNow
 	cmp	|KeyAscii
 	beq	:scan
-	stz	|KeyPad			; not the strobed key; don't inherit its source
-:scan	ldx	#0
+	stz	|KeySource		; not the strobed key; don't inherit its source
+:scan	lda	|KeySource
+	bmi	:done
+	ldx	#0
 ]k	lda	|KeyNow
 	cmp	|:keys,x
 	bne	:adv
@@ -470,10 +520,10 @@ LowerKeys
 	beq	:apply
 	cmp	#KS_PAD
 	beq	:onpad
-	lda	|KeyPad
+	lda	|KeySource
 	beq	:apply			; main-only, and this key is not from the keypad
 	bra	:adv
-:onpad	lda	|KeyPad
+:onpad	lda	|KeySource
 	beq	:adv
 :apply	lda	|:keys+2,x
 	beq	:in1
@@ -493,18 +543,17 @@ LowerKeys
 	cpx	#:keys_end-:keys
 	bcc	]k
 :done	jsr	StickMerge
-	plp
 	clc
 	rts
 :pause	lda	>KBDSTRB
 	lda	>DEMO_FREEZE
 	eor	#1
 	sta	>DEMO_FREEZE
-	beq	:done
+	beq	:label
 	jsr	SoundMute
+:label	jsr	DrawPause
 	bra	:done
 :quit	lda	>KBDSTRB
-	plp
 	sec
 	rts
 * key, IN1 bit, IN0 bit (one of the two is zero), source
@@ -560,9 +609,14 @@ StickAccount
 * Direction bits of G_IN0 come from DirLatch. A pressed direction
 * replaces it; a centered stick keeps it while DirHold is set.
 StickMerge
-	lda	>G_IN0
+	lda	|JoyMode
+	beq	:keys
+	ldx	|JoySample		; last complete pair, high byte always zero
+	lda	|JoyPort,x
+	bra	:merge
+:keys	lda	>G_IN0
 	and	#$0F
-	cmp	#$0F
+:merge	cmp	#$0F
 	beq	:idle
 	sta	|DirLatch
 	bra	:apply
@@ -589,6 +643,9 @@ LT_BK16	equ	$3E	; bank * 16: its row of TileBankPens
 LT_I	equ	$40	; byte index into LT_BUF
 LT_BUF	equ	$42	; 18 resolved tile bytes, +2 for word stores
 LT_N	equ	$56	; VID_N, the log's length in bytes
+LT_FROM	equ	LT_N	; full scan only: expected color pair before a flash
+LT_TO	equ	LT_BK16	; full scan only: expected color pair after a flash
+FLASH_PAIR	equ	FLASH_BANK*$0101
 
 * Changed cells to TILEMAP and the dirty list, or to a full redraw.
 * VID_FULL: diff every cell against the last pass. Otherwise only the
@@ -640,10 +697,68 @@ LowerTiles
 	plp
 	rts
 :full	rep	#$30
+	and	#$00FF
+	tay
 	lda	#0
 	sta	>G_VID_FULL
+	lda	>G_VID_N
+	beq	:unlogged
+	lda	#0
 	sta	>G_VID_N
+	bra	:normal
+* VID_RECOLOR (lower/dp.s) with no logged cells means a single
+* uniform fill. Tile codes are unchanged. Update normal ↔ white
+* pairs in place and resolve other colors (door, text) through :cell.
+:unlogged	cpy	#2
+	bne	:normal
+	lda	|MazeBank
+	xba
+	ora	|MazeBank
+	sta	<LT_FROM
+	lda	>G_COLOR
+	sta	<LT_TO
+	ldy	#1
+	cmp	#FLASH_PAIR
+	beq	:uniform
+	cmp	<LT_FROM
+	bne	:normal
+	ldy	#0
+	lda	#FLASH_PAIR
+	sta	<LT_FROM
+:uniform	lda	|SH_COLOR+$037E
+	and	#$1F1F
+	cmp	<LT_FROM
+	bne	:normal
+* The first pair in scan order sets the palette. All subsequent
+* cells have the same new bank, so it can only be set the same way.
+	sty	|MazeFlash
+	ldy	<LT_TO
 	ldx	#$037E
+]pair	lda	|SH_COLOR,x
+	cmp	<LT_FROM
+	bne	:other
+:paint	tya
+	sta	|SH_COLOR,x
+:prev	dex
+	dex
+	bpl	]pair
+	jsr	LowerMazePens
+	plp
+	rts
+:other	cmp	<LT_TO
+	beq	:prev
+	and	#$1F1F			; ignore tunnel-speed flags
+	cmp	<LT_FROM
+	beq	:paint
+	phy
+	phx
+	jsr	:cell
+	inx
+	jsr	:cell
+	plx
+	ply
+	bra	:prev
+:normal	ldx	#$037E
 ]w	lda	>G_TILE,x
 	cmp	|SH_TILE,x
 	bne	:chg
@@ -1046,18 +1161,24 @@ LowerDrawCell
 	jmp	LowerCachedTile
 :maze	lda	<R_TILE
 	jsr	Mul18
-	tay
-	ldx	#0
-]c	lda	|MazeSheet,y
-	sta	<LT_BUF,x
-	iny
-	iny
-	inx
-	inx
-	cpx	#18
-	bcc	]c
+	tax
+]off	=	0
+	lup	TILE_BYTES/2
+	lda	|MazeSheet+]off,x
+	sta	<LT_BUF+]off
+]off	=	]off+2
+	--^
 	jmp	LowerDrawTileBuf
-:raw	jmp	DrawTile
+:raw	lda	<R_TILE
+	jsr	Mul18
+	tax
+]off	=	0
+	lup	TILE_BYTES/2
+	lda	>AST_TILES+]off,x
+	sta	<LT_BUF+]off
+]off	=	]off+2
+	--^
+	jmp	LowerDrawTileBuf
 
 * R_TILE in bank LT_BANK (Y) through LowerRemapTile, or from the remap
 * cache when the slot holds that tile and bank.
@@ -1173,66 +1294,60 @@ LowerRemapTile
 	bcc	]b
 	rts
 
-* DrawTile with LT_BUF as the art: SHR ($01) and BCK strip.
+* Upper-left byte of each tile row in the two destination buffers.
+* R_TX contributes another three bytes per column to both addresses.
+TileScreenRow
+]y	=	PF_ORIGIN_Y
+	lup	PF_ROWS
+	dw	{]y*S_SHR}+{PF_ORIGIN_X/2}
+]y	=	]y+PF_TILE_H
+	--^
+TileBackRow
+]y	=	PF_ORIGIN_Y
+	lup	PF_ROWS
+	dw	{]y*S_BCK}+{{PF_ORIGIN_X-BCK_ORIGIN_X}/2}
+]y	=	]y+PF_TILE_H
+	--^
+
+* LT_BUF is on direct page, so X and Y can each stay on a destination.
+* Blit two overlapping words per row to cover exactly three bytes.
 LowerDrawTileBuf
-	php
+	lda	<R_TY
+	asl
+	tax
+	lda	<R_TX
+	asl
+	clc
+	adc	<R_TX
+	sta	<R_TMP
+	clc
+	adc	|TileScreenRow,x
+	tay
+	lda	<R_TMP
+	clc
+	adc	|TileBackRow,x
+	tax
 	phb
 	sep	#$20
 	lda	#BANK_SHR
 	pha
 	plb
-	rep	#$30
-	lda	<R_TX
-	asl
-	clc
-	adc	<R_TX
-	asl
-	clc
-	adc	#PF_ORIGIN_X
-	sta	<R_X
-	lda	<R_TY
-	asl
-	clc
-	adc	<R_TY
-	asl
-	clc
-	adc	#PF_ORIGIN_Y
-	sta	<R_Y
-	jsr	ScreenXY
-	jsr	BckXY
-	lda	#6
-	sta	<R_ROW
-	ldy	<R_DEST
-	ldx	#0
-* 3 bytes/row: word @0 then overlapped word @1, as DrawTile.
-]tr	lda	<LT_BUF,x
-	sta	$2000,y
-	sta	<R_BTMP
-	lda	<LT_BUF+1,x
-	sta	$2001,y
-	sta	<R_TMP
-	phx
-	ldx	<R_BDEST
-	lda	<R_BTMP
-	sta	>BCK_PIXELS,x
-	lda	<R_TMP
-	sta	>BCK_PIXELS+1,x
-	plx
-	inx
-	inx
-	inx
-	tya
-	clc
-	adc	#S_SHR
-	tay
-	lda	<R_BDEST
-	clc
-	adc	#S_BCK
-	sta	<R_BDEST
-	dec	<R_ROW
-	bne	]tr
+	rep	#$20
+]src	=	0
+]scr	=	$2000
+]bck	=	0
+	lup	PF_TILE_H
+	lda	<LT_BUF+]src
+	sta	]scr,y
+	sta	>BCK_PIXELS+]bck,x
+	lda	<LT_BUF+]src+1
+	sta	]scr+1,y
+	sta	>BCK_PIXELS+]bck+1,x
+]src	=	]src+TILE_BYTES_ROW
+]scr	=	]scr+S_SHR
+]bck	=	]bck+S_BCK
+	--^
 	plb
-	plp
 	rts
 
 *------------------------------------------------------------------
@@ -1339,10 +1454,10 @@ LowerSprites
 * CLC and A kept when it is neither.
 	mx	%10
 :clapper
-	cmp	#$10
-	bcc	:cno
 	cmp	#$18
-	bcs	:cno
+	bcs	:large
+	cmp	#$10
+	bcc	:small
 	and	#$07
 	sta	>ACTORS+ACT_SPR,x
 	lda	>ACTORS+ACT_FLAGS,x
@@ -1350,23 +1465,34 @@ LowerSprites
 	sta	>ACTORS+ACT_FLAGS,x
 	sec
 	rts
-* Same order as Act3BlitTable. Index 0 is the head (redrawn on top).
-:cno	ldy	#0
-]a3	cmp	:a3tab,y
-	beq	:a3yes
-	iny
-	cpy	#5
-	bcc	]a3
-	clc
-	rts
-:a3yes	tya
-	sta	>ACTORS+ACT_SPR,x
+* Check the sparse act codes directly. Ordinary ghost poses fall
+* between $18 and $2C and never need to walk the act table.
+:large	beq	:storkBody
+	cmp	#$2C
+	beq	:storkFlap
+	cmp	#$30
+	bne	:noAct
+	lda	#0			; stork head, redrawn on top
+	bra	:a3yes
+:small	cmp	#$07
+	beq	:sack
+	cmp	#$0F
+	bne	:noAct
+	lda	#4			; junior
+	bra	:a3yes
+:storkBody	lda	#1
+	bra	:a3yes
+:storkFlap	lda	#2
+	bra	:a3yes
+:sack	lda	#3
+:a3yes	sta	>ACTORS+ACT_SPR,x
 	lda	>ACTORS+ACT_FLAGS,x
 	ora	#FLAG_ACT3
 	sta	>ACTORS+ACT_FLAGS,x
 	sec
 	rts
-:a3tab	db	$30,$18,$2C,$07,$0F
+:noAct	clc
+	rts
 	mx	%00
 
 * Ghost: walking frames $20-$27, eyes, points, or frightened ($1C-$1D):
@@ -1755,11 +1881,14 @@ LowerHud
 	sta	|SH_HUD+6
 	sta	>LIVES
 	rep	#$30
+* On an extra life the old icons stay put and the next cell is black.
+* Clear only on a decrease or first draw (the shadow starts at $FF).
+	bcs	:icons
 	lda	#HUD_LIVES_X
 	ldx	#HUD_LIVES_Y
 	ldy	#4*HUD_LIVES_DX
 	jsr	ClearHud
-	jsr	DrawLives
+:icons	jsr	DrawLives
 	sep	#$30
 :level	lda	>G_LEVEL
 	cmp	|SH_HUD+7
@@ -1839,12 +1968,13 @@ DrawFruitRow
 	rts
 
 * Clear one sprite-cell-high band of the SHR: A = x, X = y, Y = width
-* in pixels (all even).
+* in pixels (x even, both four-icon bands are a multiple of four pixels).
 ClearHud
 	php
 	rep	#$30
 	sty	<R_TMP
-	lsr	<R_TMP			; bytes per row
+	lsr	<R_TMP
+	lsr	<R_TMP			; words per row
 	sta	<R_X
 	stx	<R_Y
 	jsr	ScreenXY
@@ -1858,13 +1988,12 @@ ClearHud
 	rep	#$20
 ]r	ldy	<R_DEST
 	ldx	<R_TMP
-	sep	#$20
 	lda	#0
 ]b	sta	$2000,y
 	iny
+	iny
 	dex
 	bne	]b
-	rep	#$20
 	lda	<R_DEST
 	clc
 	adc	#S_SHR
@@ -1887,8 +2016,9 @@ SoundHold	db	0
 RackMute	db	0
 * Strobed key (uppercase ASCII) and KEYMOD bit 4 from that press.
 * Held-key polling happens after the strobe is clear.
+TitleKey	db	0		; suppress repeats of the dismissal key
 KeyAscii	db	0
-KeyPad	db	0
+KeySource	db	0		; 0 main, $10 keypad, $80 mode command
 KeyNow	db	0		; key held this frame
 DirLatch	db	$0F		; IN0 direction bits remembered across skipped reads
 DirHold	db	0		; last frame did not steer; keep DirLatch if centered

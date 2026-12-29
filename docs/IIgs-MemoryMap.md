@@ -89,15 +89,17 @@ instead of 6 / 4. Always spell these with an explicit `<`.
 | `$2C` | `R_BODY` | Body pen for remap |
 | `$2E` | `R_BTMP` | Blit temp |
 | `$30` | `R_BDEST` | BCK offset (`ROW_BCK[Y]+(X-72)/2`) |
-| `$32` | `R_PEN` | HUD glyph ink pen (`BlitTileAbs`) |
-| `$34`–`$E9` | — | Free |
+| `$32`–`$33` | — | Free |
+| `$34`–`$57` | `LS_*` / `LT_*` | Lowered host sprite and tile scratch, used in separate phases |
+| `$58`–`$63` | `SD_*` | Lowered host sound scratch |
+| `$64`–`$EA` | — | Free |
 
 High DP holds the Y-order key arrays (actor records are not moved):
 
 | DP | Symbol | Size | Notes |
 |----|--------|------|-------|
-| `$EA`–`$EB` | `DP_KEYI` / `DP_KEYY` | 2 | insertion temps |
-| `$EC`–`$ED` | `DP_YOFF` | 2 | `ACT_Y` / `ACT_OY` field offset |
+| `$EB` | `DP_KEYY` | 1 | Y of the actor being inserted |
+| `$EC`–`$ED` | — | 2 | Free |
 | `$EE`–`$EF` | `DP_I` / `DP_J` | 2 | sort loop indices |
 | `$F0`–`$F5` | `DP_SORT` | 6 | actor indices, Y-ascending |
 | `$F6`–`$FB` | `DP_YKEY` | 6 | Y low for actor `0..5` (by actor #) |

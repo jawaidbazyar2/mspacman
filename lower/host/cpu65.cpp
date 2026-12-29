@@ -6,27 +6,17 @@
 #include <memory>
 #include <string>
 
-/* The core reaches memory only through these three. */
-class MMU {
-public:
-	virtual ~MMU() = default;
-	virtual uint8_t read(uint32_t address) = 0;
-	virtual void write(uint32_t address, uint8_t value) = 0;
-	virtual uint8_t vp_read(uint32_t address) { return read(address); }
-};
-
-#include "cpus/cpu_65816.cpp"
+#include "cpus/cpu_65816_impl.hpp"
 
 #include "l65.h"
 
 /* cpu.cpp allocates a trace buffer; the harness keeps its own trace. */
 system_trace_buffer::system_trace_buffer(size_t, processor_type type)
-	: entries(nullptr), size(0), head(0), tail(0), count(0), cpu_type(type),
+	: entries(nullptr), size(0), mask(0), head(0), cpu_type(type),
 	  cpu_mask(0)
 {
 }
 system_trace_buffer::~system_trace_buffer() {}
-void system_trace_buffer::add_entry(const system_trace_entry_t &) {}
 
 namespace {
 
@@ -54,8 +44,18 @@ const uint8_t WDM_FAULT = 0x03;
 const uint16_t FAULT_STUB = 0x0310;
 const unsigned long MAX_INSNS = 20000000ul;
 
-class LowerMMU : public MMU {
+class LowerMMU final : public MMU {
 public:
+	LowerMMU() : MMU(1, 256) {} // The harness supplies its own bank map.
+	ReadRange get_read_range(uint32_t a) override
+	{
+		if (a < 0x10000)
+			return {bank0, 0, 0x10000};
+		if ((a >> 16) == L65_CODE_BANK)
+			return {code.get(), L65_CODE_BANK << 16, 0x10000};
+		return {}; // Keep all game reads on the checked bus.
+	}
+
 	uint8_t bank0[0x10000];
 	std::unique_ptr<uint8_t[]> code;
 	size_t code_size = 0;
@@ -191,7 +191,7 @@ extern "C" int l65_init(const char *bin_path)
 	cpu_state *cpu = g_m->cpu.get();
 	cpu->trace = false;
 	cpu->set_mmu(mmu);
-	cpu->cpun = create65816(&g_m->clock);
+	cpu->cpun = std::make_unique<CPU65816T<TraceDisabled>>(&g_m->clock);
 	cpu->core = cpu->cpun.get();
 	cpu->set_wdm_handler(L65_WDM_RETURN, {on_return, g_m});
 	cpu->set_wdm_handler(L65_WDM_FAIL, {on_fail, g_m});
@@ -258,7 +258,8 @@ extern "C" int l65_call(unsigned n, L65Regs *regs, char *err, size_t cap)
 	cpu->halt = 0;
 	cpu->_reset_pending = false;
 	cpu->irq_asserted = false;
-	cpu->irq_pipe = 0;
+	cpu->irq_active = false;
+	cpu->rdy = cpu->clock_stopped = false;
 	cpu->d = 0;
 	cpu->db = L65_GAME_BANK;
 	cpu->pb = 0;

@@ -84,7 +84,7 @@ power_pill_cell
 	rts
 
 * flash_power_pills ($0C0D): every ten frames. Outside play, the two
-* attract-screen pills blink instead. T10 color.
+* attract-screen pills blink instead.
 flash_power_pills
 	inc	power_pill_flash_counter
 	lda	power_pill_flash_counter
@@ -107,26 +107,27 @@ flash_power_pills
 	jsr	vid_log
 	ldx	#$4678
 	jmp	vid_log
-:play	lda	$447E
-	sta	T10
-	lda	#0
-	jsr	power_pill_cell
-	lda	|COLOR_RAM,x
-	cmp	T10
+* The four addresses are consecutive words in this maze's list.
+* Resolve the level just once. vid_log preserves the color and Y.
+:play	ldx	#POWER_PILL_CELLS
+	jsr	maze_word
+	txy
+	ldx	|$0000,y
+	lda	$447E
+	cmp	|COLOR_RAM,x
 	bne	:all
-	stz	T10
-:all	ldy	#0
-:pp	phy
-	tya
-	jsr	power_pill_cell
-	ply
-	lda	T10
+	lda	#0
+:all	sta	|COLOR_RAM,x
+	jsr	vid_log
+	ldx	|$0002,y
 	sta	|COLOR_RAM,x
 	jsr	vid_log
-	iny
-	cpy	#4
-	bcc	:pp
-	rts
+	ldx	|$0004,y
+	sta	|COLOR_RAM,x
+	jsr	vid_log
+	ldx	|$0006,y
+	sta	|COLOR_RAM,x
+	jmp	vid_log
 
 * pill_bitmap_task ($2487), task $15: record which pills are on screen.
 * T8 delta pointer, T10 cell, T13 bits, T14 bit count.
@@ -245,13 +246,38 @@ erase_pills
 	bne	:loop
 	rts
 
+* Bulk tile and color writes are whole 64-byte blocks. Duplicate A into
+* both bytes of the accumulator and store one block per iteration.
+* X = start, Y = number of blocks (at least one).
+maze_fill64
+	pha
+	xba
+	pla
+	rep	#$20
+:block
+]off	=	0
+	lup	32
+	sta	|$0000+]off,x
+]off	=	]off+2
+	--^
+	pha
+	txa
+	clc
+	adc	#64
+	tax
+	pla
+	dey
+	bne	:block
+	sep	#$20
+	rts
+
 * clear_colors ($240D), task $06.
 clear_colors
 	VIDFULL
 	lda	#0
 	ldx	#$4400
-	ldy	#$0400
-	jmp	fillb
+	ldy	#$0400/64
+	jmp	maze_fill64
 
 * clear_screen(which in A) ($23ED), task $00: 1 blanks only the maze.
 clear_screen
@@ -260,12 +286,12 @@ clear_screen
 	bne	:all
 	lda	#TILE_BLANK
 	ldx	#MAZE_TOP
-	ldy	#MAZE_END-MAZE_TOP
-	jmp	fillb
+	ldy	#{MAZE_END-MAZE_TOP}/64
+	jmp	maze_fill64
 :all	lda	#TILE_BLANK
 	ldx	#$4000
-	ldy	#$0400
-	jmp	fillb
+	ldy	#$0400/64
+	jmp	maze_fill64
 
 * draw_maze ($2419), task $02: the layout is (skip, tile) runs for the
 * left half; each tile is mirrored onto the right half with bit 0
@@ -340,16 +366,27 @@ wall_color
 * tunnel cells (color bit 6) before level 3 and colors the house door.
 * T8 cell, T12 which.
 maze_colors
-	VIDFULL
 	sta	T12
+* With no other bulk writes, a uniform fill leaves all tile codes
+* intact. The host also checks VID_N for individual writes. A second
+* bulk write or the door/tunnel exceptions require the full diff.
+	cmp	#1
+	beq	:full
+	lda	VID_FULL
+	bne	:full
+	lda	#VID_RECOLOR
+	bra	:mark
+:full	lda	#1
+:mark	sta	VID_FULL
+	lda	T12
 	jsr	wall_color
 	ldx	#$4440
-	ldy	#$0380
-	jsr	fillb
+	ldy	#$0380/64
+	jsr	maze_fill64
 	lda	#$0F
 	ldx	#$47C0
-	ldy	#$0040
-	jsr	fillb
+	ldy	#1
+	jsr	maze_fill64
 	lda	T12
 	cmp	#1
 	beq	:one

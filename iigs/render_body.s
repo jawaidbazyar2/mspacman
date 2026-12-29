@@ -23,11 +23,8 @@ R_SAVE         equ $2A
 R_BODY         equ $2C		; ACT_COLOR nibble for RemapBodyByte
 R_BTMP         equ $2E
 R_BDEST        equ $30		; BCK strip offset (BckXY)
-R_PEN          equ $32		; HUD glyph ink pen (BlitTileAbs / RemapInkByte)
 * High DP (DP=$0000): Y-sort keys — actor records are never moved
-DP_KEYI        equ $EA		; insertion: actor index being placed
-DP_KEYY        equ $EB		; insertion: its Y
-DP_YOFF        equ $EC		; word: ACT_Y or ACT_OY field offset
+DP_KEYY        equ $EB		; insertion: Y of actor DP_I
 DP_I           equ $EE
 DP_J           equ $EF
 DP_SORT        equ $F0		; 6 bytes: actor indices, Y-ascending
@@ -414,67 +411,46 @@ SortActorsByY
 	php
 	rep	#$30
 	and	#$00FF
-	sta	<DP_YOFF
+	tax
 	sep	#$20
 	lda	#BRD_SORT
 	jsr	SetBorder
-* One long Y read per actor → DP_YKEY; seed DP_SORT[i]=i
+* X holds the selected Y field offset. Read only the low byte per actor.
+]base	=	0
+]i	=	0
+	lup	NUM_ACTORS
+	lda	>ACTORS+]base,x
+	sta	<DP_YKEY+]i
+]base	=	]base+ACT_SIZE
+]i	=	]i+1
+	--^
+* Insert index i into the already sorted prefix [0,i). Equal Y keeps
+* the lower actor index first, preserving the original drawing order.
 	sep	#$30
-	ldx	#0
-]bld	txa
-	sta	<DP_I
-	sta	<DP_SORT,x
-	rep	#$30
-	lda	<DP_I			; 16-bit clean (avoid B junk after rep)
-	and	#$00FF
-	asl
-	asl
-	asl
-	asl
-	clc
-	adc	<DP_YOFF
-	tax
-	lda	>ACTORS,x		; Y word at ACTORS+idx*16+DP_YOFF
-	sep	#$30
-	ldx	<DP_I
-	sta	<DP_YKEY,x			; low byte only
-	inx
-	cpx	#NUM_ACTORS
-	bcc	]bld
-* Insertion sort DP_SORT[1..n) by DP_YKEY[DP_SORT[]]
+	stz	<DP_SORT
 	lda	#1
 ]outer	sta	<DP_I
+	sta	<DP_J
 	tax
-	lda	<DP_SORT,x
-	sta	<DP_KEYI			; key index
-	tax				; dp,X — 65816 has no LDA dp,Y
 	lda	<DP_YKEY,x
-	sta	<DP_KEYY			; key Y
-	lda	<DP_I
-	sta	<DP_J			; j = i
-]inner	lda	<DP_J
-	beq	:place			; j == 0
-	dec
-	tax				; X = j-1
-	lda	<DP_SORT,x
-	tax				; dp,X — 65816 has no LDA dp,Y
-	lda	<DP_YKEY,x			; Y of SORT[j-1]
-	cmp	<DP_KEYY
-	bcc	:place			; SORT[j-1].Y < key → done
-	beq	:place			; equal → stable
-	ldx	<DP_J
-	dex				; X = j-1
-	lda	<DP_SORT,x
-	inx				; X = j
-	sta	<DP_SORT,x			; SORT[j] = SORT[j-1]
+	sta	<DP_KEYY
+]inner	ldx	<DP_J
+	beq	:place
 	dex
-	stx	<DP_J			; j--
-	bra	]inner
-:place	lda	<DP_J
+	lda	<DP_SORT,x
 	tax
-	lda	<DP_KEYI
+	lda	<DP_YKEY,x
+	cmp	<DP_KEYY
+	bcc	:place
+	beq	:place
+	txa
+	ldx	<DP_J
 	sta	<DP_SORT,x
+	dec	<DP_J
+	bra	]inner
+:place	ldx	<DP_J
 	lda	<DP_I
+	sta	<DP_SORT,x
 	inc
 	cmp	#NUM_ACTORS
 	bcc	]outer
@@ -517,7 +493,15 @@ DrawAllSprites
 	bcc	]d
 * Stork head ($30, act-3 blit 0) shares its Y with the body. Equal Y
 * keeps the lower actor index behind, so the wing would cover the beak.
-* Draw the head once more, on top.
+* Draw the head once more, on top. Skip the search outside act 3.
+	lda	>ACTORS+ACT_FLAGS
+]base	=	ACT_SIZE
+	lup	NUM_ACTORS-1
+	ora	>ACTORS+ACT_FLAGS+]base
+]base	=	]base+ACT_SIZE
+	--^
+	bit	#FLAG_ACT3
+	beq	:done
 	ldx	#0
 ]hd	phx
 	rep	#$30
@@ -543,30 +527,21 @@ DrawAllSprites
 	inx
 	cpx	#NUM_ACTORS
 	bcc	]hd
-	plp
+:done	plp
 	rts
 
 CopySpritePos
 * After draw: old ← new so next erase hits the on-screen pose.
 	php
 	rep	#$30
-	lda	#0
-	sta	<R_ACT
-]c	lda	<R_ACT
-	asl
-	asl
-	asl
-	asl
-	tax
-	lda	>ACTORS+ACT_X,x
-	sta	>ACTORS+ACT_OX,x
-	lda	>ACTORS+ACT_Y,x
-	sta	>ACTORS+ACT_OY,x
-	lda	<R_ACT
-	inc
-	sta	<R_ACT
-	cmp	#NUM_ACTORS
-	bcc	]c
+]base	=	0
+	lup	NUM_ACTORS
+	lda	>ACTORS+ACT_X+]base
+	sta	>ACTORS+ACT_OX+]base
+	lda	>ACTORS+ACT_Y+]base
+	sta	>ACTORS+ACT_OY+]base
+]base	=	]base+ACT_SIZE
+	--^
 	plp
 	rts
 

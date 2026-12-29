@@ -2,7 +2,9 @@
 
 THIS PROJECT IS PURELY FOR EDUCATIONAL PURPOSES.
 
-Port arcade Ms. Pac-Man to the **Apple IIgs**.
+**[Release 1.0](https://github.com/jawaidbazyar2/mspacman/releases/tag/v1.0)** · [Download the bootable Apple IIgs disk](https://github.com/jawaidbazyar2/mspacman/releases/download/v1.0/MsPacMan.2mg) · [Controls](#input)
+
+Boot `MsPacMan.2mg` on an Apple IIgs or in GSSquared. After the title card, press **5** to add a credit and **1** to start. Press **Control-J** for an analog joystick or use the arrow keys.
 
 Phase 0 was: a trustworthy Z80 source pipeline: real assemblable instructions that rebuild **byte-identical** known-good ROMs (`boot1`–`boot6` from MAME’s `mspacmab` set). Once that foundation is solid, the codebase can evolve toward a 65816 / IIgs target (graphics, sound, input).
 
@@ -92,16 +94,20 @@ The audio in PacMan/Ms PacMan is a wavetable based, though each wave is relative
 
 ## Input
 
-There is a key mapped to each arcade Pac-Man input: the stick, the 1- and 2-player start buttons, insert coin, and a rack-test switch that skips a level. The stick is the arrow keys, WASD, or the numeric keypad (8 up, 4 left, 6 right, 2 down). The keypad shares ASCII codes with the number row, so the IIgs keypad bit tells them apart: number-row 1, 2, and 5 stay the buttons below, and those same keys on the keypad do not.
+The GS/OS title card shows the controls for ten seconds. Press any key to dismiss it early. Release that key before using it in the game.
+
+Keyboard steering is the default. In GSSquared, select an Apple analog joystick and press Control-J after the title card. Both players share the stick. Coins, starts and shortcuts still use the keyboard. Use the number row for 1, 2 and 5.
 
 | Key | Action |
 |-----|--------|
 | C or 5 | Insert coin |
 | 1 | Start 1-player game |
 | 2 | Start 2-player game |
-| WASD, arrows, or keypad 8/4/6/2 | Steer Pac-Man |
+| WASD, arrows, or keypad 8/4/6/2 | Steer Ms. Pac-Man |
+| Control-J | Use analog joystick (paddles 0 and 1) |
+| Control-K | Return to keyboard steering |
 | Control-S | Skip to the next level |
-| Esc | Pause |
+| Esc | Pause or resume. `PAUSED` appears below the credit line. |
 | Open Apple-Q | Quit |
 
 # Conclusion
@@ -225,11 +231,11 @@ IIgs display / tile-scale decisions: [docs/IIgs-Design.md](docs/IIgs-Design.md).
 
 ## Status
 
-`make` + `make verify` currently produce a byte-identical rebuild of `boot1`–`boot6`. The Apple IIgs port itself is not started yet; the Z80 reassembly pipeline is the foundation for that work. Early IIgs design notes (tile scale, HUD layout) live in `docs/IIgs-Design.md`.
+`make verify` checks the Z80 rebuild against `boot1`–`boot6`. The Apple IIgs port runs natively on the 65816. Use `make iigs-gsos-prod` to build the bootable release disk. See [IIgs design](docs/IIgs-Design.md) and [frame timing](docs/IIgs-Performance.md) for implementation details.
 
 ## Make targets
 
-Each stage of the port has a build target and a check target. Hosts that play or replay (`lift`, `c`, `idiom`, `lower`) need SDL3. The 65816 targets need [Merlin32](https://brutaldeluxe.fr/products/crossdevtools/merlin/). Playing or checking the IIgs build needs [GSSquared](https://github.com/). The GS/OS disk also needs `cp2` and `assets/template.2mg`.
+Each stage of the port has a build target and a check target. Hosts that play or replay (`lift`, `c`, `idiom`, `lower`) need SDL3. The 65816 targets need [Merlin32](https://brutaldeluxe.fr/products/crossdevtools/merlin/). The emulator checks use [GSSquared](https://github.com/jawaidbazyar2/gssquared). The GS/OS disk also needs `cp2` and `assets/template.2mg`.
 
 ### Z80 and the C hosts
 
@@ -272,6 +278,8 @@ Art comes from `assets/tiles_6x6_clean.ppm` and `assets/sprites_14x12_clean.ppm`
 
 ### Apple IIgs
 
+The GS/OS targets use a C++17 compiler and libjpeg’s `djpeg` to build the title card from `ms-pacman-glass-marquee-full.jpg`. Override `CXX` or `DJPEG` to select another executable.
+
 `make iigs-lower` is the game: lowered 65816 logic plus the SHR renderer. It writes `build/iigs/lower_game.bin` and `build/iigs/lower_host.bin`.
 
 | Target | What it does |
@@ -279,8 +287,12 @@ Art comes from `assets/tiles_6x6_clean.ppm` and `assets/sprites_14x12_clean.ppm`
 | `make iigs-lower` | Build those two images (art, compiled sprites, palette, and `build/mspac.bin` included) |
 | `make iigs-lower-demo` | Boot them in GSSquared and leave the game running |
 | `make lower-iigs-check` | Replay corpus sessions in GSSquared and compare each frame. `LOWER_IIGS_SESSIONS` picks the sessions (default `c-shakedown`, `c-attract`, `c-play1`); `LOWER_IIGS_FRAMES` caps frames per session (default 600, `0` for all) |
+| `make lower-iigs-profile` | Count CPU cycles by phase across the corpus and optionally compare every frame with a saved build |
+| `make lower-iigs-timing` | Count refreshes missed during active play in GSSquared. Defaults to the complete `c-shakedown` session |
 | `make iigs-lower-gsos` | GS/OS application `build/iigs/gsos/MSPACMAN.SYS16` on a bootable copy of the template, `build/iigs/MsPacMan.2mg`. `IIGS_LOWER_GSOS_INSTALL=1` also copies it onto `IIGS_GSOS_DISK` |
 | `make iigs-gsos-prod` | The same disk with the border phase colors turned off |
+
+See [IIgs frame timing](docs/IIgs-Performance.md) for the comparison with Pac-Man, measurements and replay instructions.
 
 `make clean` removes `build/`.
 

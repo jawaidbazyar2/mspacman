@@ -265,6 +265,8 @@ y_{\mathrm{shr}} = \mathrm{PF\_ORIGIN\_Y} + \lfloor y_{\mathrm{arcade}} \times 6
 
 Do **not** retune the 32-bit patterns for 6×6 or step 1 IIgs pixel per logic tick as gameplay motion — that changes tile phase and breaks arcade timing/patterns. (Harness **rails** that `inc`/`dec` screen XY are demo-only, not the gameplay model.) Display may skip/dup an SHR pixel under 0.75 scale; that is visual only.
 
+The lowered host looks up each byte coordinate in `ArcPixelX` and `ArcPixelY` in [actor_publish.s](../iigs/actor_publish.s). The tables include the mirrored X axis, tunnel wrap and clipping above the first row. They preserve all eight sub-tile positions at the original 6/8 scale.
+
 ### Positioning & 4bpp packing (locked)
 
 SHR **320** mode stores **two pixels per byte** (4 bits each). That constrains horizontal blits, not gameplay motion. Tile rows are **3 bytes** (6 px) and sprite erase/draw cells **7 bytes** (14 px). Use **overlapped 16-bit** copies: tiles word@0 + word@1; sprite erase words@0,2,4 + word@5 — never a plain word store that extends past the cell. Masked sprite blit stays per-byte/nibble.
@@ -497,14 +499,15 @@ Harness maze tiles must match `make gfx` upright orientation (CW + row XOR 3).
 
 ## 3.4 Side HUD (v1)
 
-The 76 px gutters either side of the playfield carry the chrome the arcade puts in its top/bottom rows ([`iigs/hud_body.s`](../iigs/hud_body.s)). HUD pixels go to **SHR only** — actors never leave the playfield, so the BCK strip carries no HUD copy and the HUD is never erased.
+The 76 px gutters either side of the playfield carry the chrome the arcade puts in its top/bottom rows ([`iigs/hud_body.s`](../iigs/hud_body.s)). HUD pixels go to **SHR only**. The backing strip carries no HUD copy. A sprite in the right tunnel can reach the first high-score glyph at x=248, so `DrawHiscore` always repaints that cell on a high-score update.
 
 | Gutter | Contents | Origin |
 |--------|----------|--------|
-| Left | `1UP`, P1 score, then `2UP` and P2 score in a two-player game, life icons, `CREDIT nn` or `FREE PLAY` | `(8,4)` / `(8,12)` / `(8,20)` / `(8,28)` / `(8,40)` / `(8,58)` |
+| Left | `1UP`, P1 score, then `2UP` and P2 score in a two-player game, life icons, `CREDIT nn` or `FREE PLAY`, `PAUSED` while paused | `(8,4)` / `(8,12)` / `(8,20)` / `(8,28)` / `(8,40)` / `(8,58)` / `(8,66)` |
 | Right | `HIGH SCORE`, high score, level fruit | `(248,4)` / `(248,12)` / `(252,28)` |
 
-- **Text** reuses arcade glyph tiles: score digits `$00–$09`, ASCII `$40–$5B` (`$40` = space). The art is single-ink, so `BlitTileAbs` recolors any nonzero nibble to `R_PEN` (`COL_DIGIT`, pen 1 white, the arcade's bank `#0F`) while blitting the 6×6 cell — one opaque write, so redraws need no clear. Advance is 6 px/glyph.
+- **Text** uses arcade score digits `$00–$09` and ASCII `$40–$5B` (`$40` = space). `BlitTileAbs` combines the two source bits in each nibble to map all ink to `COL_DIGIT` (pen 1 white). Two overlapping word stores cover each three-byte row of the opaque 6×6 cell.
+- **Score updates** cache the six displayed glyphs per score in `SH_GLYPH` after leading zeros become spaces. Clearing the second player's score invalidates those six entries so a new player can start at the same score. See [IIgs frame timing](IIgs-Performance.md) for the cost of these updates.
 - **Scores** are 3 BCD bytes lo/mid/hi like arcade `#4E80` / `#4E84` / `#4E88`; `ScoreAdd10` uses 65816 decimal mode where the Z80 chains `add`/`daa` (`j_2a65`). `DrawScoreBCD` blanks up to 4 leading zeros so a fresh score reads `00` (`j_2abe` / `j_2ace`), and `CheckHighScore` copies P1 over the high score on an MSB→LSB win (`j_2a91`). A one-player game (`num_players` at `#4E70` = 0) shows `1UP` and player 1's score. A two-player game also shows `2UP` and player 2's score; `LowerHud` drops that pair when the game returns to one player.
 - **Life icons** are the compiled Ms. Pac blit (dir W, mouth partially open), not tiles; the **level fruit** is the compiled fruit blit clamped at banana like `j_8793`. Both are masked blits over black.
 - **Lowered build fruit row:** `DrawFruitRow` in [`iigs/lower_host.s`](../iigs/lower_host.s) follows `draw_fruit_row` (`$2BEA`): one fruit per level up to seven, cherry first. It starts at the right like the arcade's row, at `(294,28)`, runs left, and wraps after four icons to `(294,40)`. Seven 14 px icons don't fit across the 76 px gutter.
@@ -519,24 +522,15 @@ Host check (MCP `read_mem` / `write_mem`, domain `MAIN`): `FRAME_COUNT` `$04A900
 
 ## 4. Input
 
-### Decision (v1)
+### Lowered IIgs host
 
-Simulate the arcade **4-way stick** with keyboard **any-key-down** (level-sensitive held keys, not edge-triggered presses). Poll during the VBL wait / frame loop the same way game logic already samples the stick each tick.
+The GS/OS build unpacks the title from the 17,600-byte playfield backing strip before clearing that strip for play. The card waits for a key or 600 refreshes. The host consumes the dismissal key and its repeats. Direct injection and replay start at game reset.
 
-| Direction | Key |
-|-----------|-----|
-| Up | **A** |
-| Down | **Z** |
-| Left | **←** (left arrow) |
-| Right | **→** (right arrow) |
+Keyboard steering uses arrows, WASD or keypad 8/4/6/2. The host reads the keypad flag ($C025 bit 4) and Control modifier (bit 1) before clearing the strobe. This keeps number-row starts and credits separate from steering and distinguishes Control-J and Control-K from Down and Up.
 
-- Multiple held keys: last meaningful direction wins for intent — do not require diagonals (arcade stick is 4-way only).
-- Game build (`input_adapt.s`): IIgs keyboard is strobe-based, so directions are **latched** on key events into soft `STICK_IN0` (active-low like arcade `IN0`). Esc/Q quits. Demo build still exits on any key.
-- Start / coin (credit) / pause remain TBD; joystick hardware can be added later without changing this keyboard map.
+Control-J enables analog steering. [joystick.s](../iigs/joystick.s) strobes both paddles on NTSC line 151 and reads them on lines 160 and 186. An axis expired by the first read means left or up. One still running at the last read means right or down. The handler publishes both axes together. Control-K disables the scan interrupts and restores keyboard steering. Either mode change clears the turn latch. On quit the host restores the original interrupt vector, enables, scan-line controls and DOC registers before returning to GS/OS.
 
-The lowered host (`iigs/lower_host.s`) uses a different map: arrows, WASD, and keypad 8/4/6/2. A and Z are not direction keys. Number-row 1, 2, and 5 are still start and coin; the keypad forms of those ASCII codes are not, because `$C025` bit 4 marks a keypad key.
-
-The game samples the stick only in `steer`, and only on a half-tick where Ms. Pac-Man actually steps. The points freeze after a frightened ghost skips that for about a second, and a dot pause or a clear speed-pattern bit skips it for a frame. The host still samples the keyboard every frame. A direction pressed on a frame with no steering read is kept and reported in `IN0` until a frame that does steer, so the turn is waiting when she moves again. A key that is still down replaces that remembered direction. Replay follows the logged reads and does not use the latch.
+The game samples the stick only in `steer`, and only on a half-tick where Ms. Pac-Man actually steps. The points freeze after a frightened ghost skips that for about a second, and a dot pause or a clear speed-pattern bit skips it for a frame. The host samples the selected input every frame. A direction pressed on a frame with no steering read is kept and reported in `IN0` until a frame that does steer, so the turn is waiting when she moves again. A held direction replaces that remembered direction. Replay follows the logged reads and does not use the latch.
 
 ---
 
@@ -562,7 +556,7 @@ The lowered build (`make iigs-lower`, `make iigs-lower-gsos`) plays the arcade's
 
 **Volume.** WSG volume n writes DOC volume `n × 4` (table `VolScale`), so arcade 15 is `$3C`. A voice is 0 while `$5001` bit 0 is clear. The oscillators never stop; a silent voice has volume 0.
 
-**Per frame.** `LowerSound` runs right after the game frame, before `FrameDone`. It computes wave page, D and volume per voice, and writes only the DOC registers that differ from its shadow (at most 12 GLU writes a frame), inside `sei`, polling the GLU busy bit. `SoundOff` (on quit) zeroes the volumes and halts oscillators 0–2.
+**Per frame.** `LowerSound` runs right after the game frame, before `FrameDone`. It computes wave page, D and volume per voice, and writes only the DOC registers that differ from its shadow (at most 12 GLU writes a frame), polling the GLU busy bit. The joystick handler can interrupt these writes because it never uses the GLU. On quit, `RestoreSound` halts the game voices and restores the saved DOC registers.
 
 **Check.** `make lower-iigs-check` reads the DOC through GSSquared's Ensoniq `STATE_GET` (device 22) at every `FrameDone`. It compares oscillators 0–2 (frequency, volume, wave pointer, control, size, resolution), `$E1`, and the output rate with values computed from the frame record's voice registers. It checks the 32 KB of wave tables in DOC RAM once per session.
 

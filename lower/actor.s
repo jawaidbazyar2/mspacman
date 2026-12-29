@@ -48,47 +48,37 @@ word_coord
 
 * pos_to_tile(X) -> X ($2018): y>>3 + $20, x>>3 + $1E.
 pos_to_tile
-	stx	T0
-	lda	T0
+* Shift both coordinates together. Mask the three bits that crossed
+* into Y. Neither five-bit coordinate can carry into its neighbor.
+	rep	#$20
+	txa
 	lsr
 	lsr
 	lsr
+	and	#$1F1F
 	clc
-	adc	#$20
-	sta	T0
-	lda	T1
-	lsr
-	lsr
-	lsr
-	clc
-	adc	#$1E
-	sta	T1
-	ldx	T0
+	adc	#$1E20
+	tax
+	sep	#$20
 	rts
 
 * tile_cell(X) -> X ($0065): $4040 + (y-$20) + ((x-$20)&$1F)<<5.
 tile_cell
-	stx	T0
-	lda	T1
+* Preserve the byte wrap on the row. In the packed word, bits 8..12
+* are already the column modulo 32. Shift them down to bits 5..9.
+	txa
 	sec
 	sbc	#$20
-	and	#$1F
+	sta	T0
+	stz	T1
 	rep	#$20
-	and	#$00FF
-	asl
-	asl
-	asl
-	asl
-	asl
-	sta	T2
-	sep	#$20
-	lda	T0
-	sec
-	sbc	#$20
-	rep	#$20
-	and	#$00FF
+	txa
+	lsr
+	lsr
+	lsr
+	and	#$03E0
 	clc
-	adc	T2
+	adc	T0
 	adc	#$4040
 	tax
 	sep	#$20

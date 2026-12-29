@@ -12,6 +12,7 @@
 	put	equates.s
 	put	entry_ids.s
 	put	lower_host.s
+	put	joystick.s
 	put	lower_sound.s
 	put	shr_body.s
 	put	render_body.s

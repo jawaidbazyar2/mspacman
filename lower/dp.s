@@ -46,7 +46,8 @@ HB_LATCH	equ	$F008	; 8 bytes, read-only
 * a frame. Stores to maze cells log their address (vid_log); routines
 * that rewrite the maze set VID_FULL instead. VID_N is a byte offset
 * into VID_LOG and wraps at 256 (128 entries); VID_N+1 stays 0.
-VID_FULL	equ	$F200	; nonzero: LowerTiles walks every cell
+VID_FULL	equ	$F200	; 1: full diff, 2: uniform maze_colors fill
+VID_RECOLOR	equ	2	; only valid without any logged cells
 VID_N	equ	$F202
 VID_LOG	equ	$F204	; bus addresses of written cells, one word each
 

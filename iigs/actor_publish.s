@@ -5,78 +5,48 @@
 	mx	%00
 
 * Arcade pixel (Y in A, X in X) → R_X / R_Y screen sprite coords.
-* Rails: ACT = tile*6+SPR_BASE (centers sprite on tile). Arcade &7==4 is that
-* center — offset by (sub-4)×6/8. Upright X is mirrored: sub_x = 4-(ax&7).
-* R_X = ArcTileX[ax>>3] + ArcSubX[ax&7], R_Y the same from ay. ay < 8
-* is above the maze: R_Y = SPR_Y_LIMIT, which ActorTunnelVis hides (a
-* row of -1 would put the blit near row 254, into $01/C0xx).
+* Resolve tile and sub-tile offsets at assembly time, once for each
+* input byte. The center at subpixel 4 maps to the tile's sprite base.
 ArcadeToScreen
 	php
-	sep	#$30
-	sta	<R_TMP			; ay
-	stx	<R_OFF			; ax
-	txa
-	lsr
-	lsr
-	and	#$3E
+	rep	#$30
+	and	#$00FF
+	asl
+	phx
 	tax
-	rep	#$20
-	lda	|ArcTileX,x
-	sta	<R_X
-	sep	#$20
-	lda	<R_OFF
-	and	#$07
+	lda	|ArcPixelY,x
+	sta	<R_Y
+	pla
+	and	#$00FF
 	asl
 	tax
-	rep	#$20
-	lda	|ArcSubX,x
-	clc
-	adc	<R_X
+	lda	|ArcPixelX,x
 	sta	<R_X
-	sep	#$20
-	lda	<R_TMP
-	lsr
-	lsr
-	and	#$3E
-	beq	:yOOB			; ay < 8
-	tax
-	rep	#$20
-	lda	|ArcTileY,x
-	sta	<R_Y
-	sep	#$20
-	lda	<R_TMP
-	and	#$07
-	asl
-	tax
-	rep	#$20
-	lda	|ArcSubY,x
-	clc
-	adc	<R_Y
-	sta	<R_Y
-	plp
-	rts
-:yOOB	rep	#$30
-	lda	#SPR_Y_LIMIT
-	sta	<R_Y
 	plp
 	rts
 
-* Upright X is mirrored: tile column t = (29 - (ax>>3)) & $FF, so ax>>3
-* of 30 and 31 give 255 and 254, far right and hidden. Entry =
-* t*6 + SPR_BASE_X (72).
-ArcTileX	dw	246,240,234,228,222,216,210,204
-	dw	198,192,186,180,174,168,162,156
-	dw	150,144,138,132,126,120,114,108
-	dw	102,96,90,84,78,72,1602,1596
-* Sub-tile offset s = 4 - (ax&7), scaled to ASR(s*6, 3).
-ArcSubX	dw	3,2,1,0,0,-1,-2,-3
-* Row (ay>>3) - 1, times 6, + SPR_BASE_Y (4). Entry 0 is never read.
-ArcTileY	dw	0,4,10,16,22,28,34,40
-	dw	46,52,58,64,70,76,82,88
-	dw	94,100,106,112,118,124,130,136
-	dw	142,148,154,160,166,172,178,184
-* Sub-tile offset s = (ay&7) - 4, scaled to ASR(s*6, 3).
-ArcSubY	dw	-3,-3,-2,-1,0,0,1,2
+* X is mirrored: (29 - (ax >> 3)) modulo 256. Columns 255 and 254
+* stay far to the right so ActorTunnelVis hides them. Sub-tile offsets
+* are the signed floor of (4 - (ax & 7)) * 6/8.
+ArcPixelX
+]col	=	29
+	lup	32
+]x	=	{]col*PF_TILE_W}+SPR_BASE_X
+	dw	]x+3,]x+2,]x+1,]x,]x,]x-1,]x-2,]x-3
+]col	=	{]col-1}&$FF
+	--^
+
+* Y starts one arcade row down. Hide ay < 8 above the playfield.
+* The other rows add the signed floor of ((ay & 7) - 4) * 6/8.
+ArcPixelY
+	lup	8
+	dw	SPR_Y_LIMIT
+	--^
+]y	=	SPR_BASE_Y
+	lup	31
+	dw	]y-3,]y-3,]y-2,]y-1,]y,]y,]y+1,]y+2
+]y	=	]y+PF_TILE_H
+	--^
 
 * A = dir 0..3 → A = $20 + dir*2 + ((FRAME>>3)&1)
 GhostSprFromDir

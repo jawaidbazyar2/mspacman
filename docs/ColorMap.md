@@ -291,10 +291,9 @@ With the bank remap (lowered build), each string shows its arcade color:
 | ADDITIONAL … AT … | `#95` | Brown ink (bank `#15` pen 3) |
 | © MIDWAY MFG CO, 1980/1981 | `#81` | Red |
 
-**HUD** (1UP, 2UP, HIGH SCORE label and score digits above the playfield,
-drawn by `hud_body.s`) is not part of `TILEMAP`. `BlitTileAbs` recolors
-the glyph ink to `R_PEN = COL_DIGIT`, which is **1** (white), matching the
-arcade's top bar painted `#0F` at `$24EB`. This applies to every build.
+**HUD** labels and score digits live in the gutters outside `TILEMAP`.
+`BlitTileAbs` in `hud_body.s` maps the glyph ink to `COL_DIGIT`, pen **1**
+(white), matching the arcade's top bar painted `#0F` at `$24EB`.
 
 ## 8. Known limitations
 

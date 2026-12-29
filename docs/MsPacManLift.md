@@ -626,6 +626,8 @@ Notes, not yet a plan. Phase 3 ends with the lowered logic driving the IIgs rend
 
 ### Frame budget
 
+For current measurements, the score redraw fix and the replay commands, see [IIgs frame timing](IIgs-Performance.md). The figures and work plan below describe the earlier phase 3 build.
+
 The IIgs frame is 46,666 cycles: 2.8 MHz over 60 Hz, before slow-RAM and refresh stalls. The phase 3 cycle report (`make lower-only-check`, then `py/lower_cycles.py`) measures the game logic alone. Over 124,997 corpus frames it averages 9,764 cycles, and its 99th percentile is 19,338. 157 frames (0.13%) go over budget. Those are the maze draws, at about 105,000 cycles each.
 
 The logic is not the main cost in the attract marquee. The host's loop goes erase sprites, apply tile changes, draw sprites, then the game frame. The marquee bulbs rewrite many cells every frame. Past `DIRTY_MAX` (120 cells) the adapter falls back to redrawing all 868 cells while the sprites are erased. The frame overruns, and the sprites are off screen for most of it.

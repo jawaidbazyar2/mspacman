@@ -41,14 +41,18 @@ swap_slots
 * trades places with slot 2. While a power pill runs, Ms. Pac trades
 * places with slot 1.
 send_sprites
-	ldx	#sprite+2
-	ldy	#sprite_out+2
-	lda	#14
-	jsr	copyb
-	ldx	#sprite_pos
-	ldy	#sprite_pos_out
-	lda	#14
-	jsr	copyb
+* Fixed-size copies on every tick. Move the seven two-byte records
+* directly, including the spare code slot and the first position.
+	rep	#$20
+]offset	=	0
+	lup	7
+	lda	sprite+2+]offset
+	sta	sprite_out+2+]offset
+	lda	sprite_pos+]offset
+	sta	sprite_pos_out+]offset
+]offset	=	]offset+2
+	--^
+	sep	#$20
 	ldx	#2
 :rot	lda	sprite_out,x
 	asl
@@ -76,23 +80,36 @@ send_sprites
 	ldx	#2
 	ldy	#10
 	jsr	swap_slots
-:out	ldx	#sprite_out+2
-	ldy	#SPRITE_RAM+2
-	lda	#12
-	jsr	copyb
-	ldx	#sprite_pos_out+2
-	ldy	#SPRITE_XY+2
-	lda	#12
-	jmp	iocopy
+* Only slots 1..6 go to hardware. Absolute stores avoid the extra
+* read an indexed store can issue on the overlapping input ports.
+:out	rep	#$20
+]offset	=	2
+	lup	6
+	lda	sprite_out+]offset
+	sta	SPRITE_RAM+]offset
+]offset	=	]offset+2
+	--^
+]offset	=	2
+	lup	6
+	lda	sprite_pos_out+]offset
+	sta	SPRITE_XY+]offset
+]offset	=	]offset+2
+	--^
+	sep	#$20
+	rts
 
 vblank
 	stz	WATCHDOG
 	stz	|$5000
 	stz	HB_INT_ENABLED
-	ldx	#CH1_FREQ0
-	ldy	#VOICE_FREQS
-	lda	#16
-	jsr	iocopy
+	rep	#$20
+]offset	=	0
+	lup	8
+	lda	CH1_FREQ0+]offset
+	sta	VOICE_FREQS+]offset
+]offset	=	]offset+2
+	--^
+	sep	#$20
 	ldx	#wave
 	ldy	#effect
 	jsr	wave_select

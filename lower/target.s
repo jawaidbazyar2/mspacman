@@ -8,27 +8,10 @@ ABOVE_DOOR	equ	$2E2C	; Coords: y low, x high
 BLUE_CORNER	equ	$2040
 ORANGE_CORNER	equ	$3B40
 
-* sq8(A) -> T4: A squared, 16 bits. Changes T2-T7.
-sq8
-	rep	#$20
-	and	#$00FF
-	sta	T2
-	sta	T6
-	stz	T4
-:loop	lsr	T2
-	bcc	:skip
-	lda	T4
-	clc
-	adc	T6
-	sta	T4
-:skip	asl	T6
-	lda	T2
-	bne	:loop
-	sep	#$20
-	rts
-
 * distance2(a in X, b in Y) -> X ($29EA): squared distance, 16 bits.
-* Changes T2-T13.
+* Both differences are unsigned magnitudes, including off-maze targets.
+* Change DBR only for the two lookups. The replay harness keeps code
+* and game data in different banks. The sum wraps at 16 bits as before.
 distance2
 	stx	T8
 	sty	T10
@@ -38,23 +21,38 @@ distance2
 	bcs	:y
 	eor	#$FF
 	inc
-:y	jsr	sq8
-	ldx	T4
-	stx	T12
+:y	rep	#$20
+	and	#$00FF
+	asl
+	tax
+	sep	#$20
 	lda	T9
 	sec
 	sbc	T11
 	bcs	:x
 	eor	#$FF
 	inc
-:x	jsr	sq8
-	rep	#$20
-	lda	T4
+:x	rep	#$20
+	and	#$00FF
+	asl
+	tay
+	phb
+	phk
+	plb
+	lda	|DistSquares,x
 	clc
-	adc	T12
+	adc	|DistSquares,y
 	tax
+	plb
 	sep	#$20
 	rts
+
+DistSquares
+]n	=	0
+	lup	256
+	dw	]n*]n
+]n	=	]n+1
+	--^
 
 * best_dir(from in X, target in Y, dir in A) -> A ($2966): the open
 * direction whose next tile is closest to the target, never reversing.

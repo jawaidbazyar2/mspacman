@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Run the phase 3 IIgs build (make iigs-lower) under GSSquared.
 
-Makefile/CI only (lower-iigs-check, iigs-lower-demo); live debugging uses
-the gs2-debug MCP.
+Makefile/CI only (lower-iigs-check, lower-iigs-timing, iigs-lower-demo).
+Live debugging uses the gs2-debug MCP.
 
 Injects build/iigs/lower_host.bin at $02/0000, lower_game.bin at $05/0000,
 the tile and sprite assets at $03, and the ROM ranges of build/mspac.bin
@@ -15,21 +15,23 @@ reads (bank $07 up), and stops at FrameDone after every frame to compare
 the game bank with the frame record, masked as the C-only replay masks
 it, and the DOC's oscillators 0-2 (Ensoniq STATE_GET) with the values
 iigs/lower_sound.s derives from the record's voice registers. The wave
-tables in DOC RAM are checked once per session. Play mode (--play)
-starts a fresh game and leaves it running.
+tables in DOC RAM are checked once per session. Timing mode (--timing)
+keeps VBL waits and checks state at both ends of each active play interval.
+Play mode (--play) starts a fresh game and leaves it running.
 
 Usage:
   PYTHONPATH=$HOME/src/gssquared/clients/python/src \\
     python3 py/gs2_lower_check.py [--frames N] corpus/c-shakedown ...
+  make lower-iigs-timing IIGS_TIMING_SESSIONS="corpus/c-shakedown corpus/c-play1"
   python3 py/gs2_lower_check.py --play [--png out.png --run-seconds 20 | --detach]
 """
 
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
 import os
 import struct
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -47,6 +49,7 @@ from gs2_render_test import (  # noqa: E402
 )
 from gen_wave_data import (  # noqa: E402
     DOC_E1,
+    DOC_OSCS,
     DOC_WAVE_ADDR,
     RESOLUTION,
     SR_INT,
@@ -72,8 +75,7 @@ except ImportError as exc:  # pragma: no cover
     raise SystemExit("gs2debug not found; set PYTHONPATH to gssquared/clients/python/src") from exc
 
 BUILD = ROOT / "build"
-HOST_BIN = BUILD / "iigs" / "lower_host.bin"
-GAME_BIN = BUILD / "iigs" / "lower_game.bin"
+DEFAULT_IMAGES = BUILD / "iigs"
 ROM_BIN = BUILD / "mspac.bin"
 GFX = BUILD / "gfx"
 
@@ -84,6 +86,7 @@ LOWER_ADDR = 0x050000
 GAME = 0x060000
 STREAM = 0x070000
 IO_PTR = 0x001E70  # LOWER_DP + $70, bank $00
+NTSC_CLOCKS = 262 * 912  # 14 MHz master clocks between VBL edges
 ASSETS = (
     ("tiles6.bin", 0x030000),
     ("sprites14x12.bin", 0x031200),
@@ -202,11 +205,12 @@ def capture(client: Client) -> bytes:
 
 
 def first_diff(want: bytes, got: bytes) -> int:
-    for off in range(OFF_LATCH, FRAME_BYTES):
-        if OFF_WATCHDOG <= off < OFF_TILE or STACK_LO <= off <= STACK_HI:
-            continue
-        if want[off] != got[off]:
-            return off
+    # Ignore the watchdog and unused Z80 stack. Compare whole spans on
+    # the common path so the CPU-only profiler can check every frame.
+    for start, end in ((OFF_LATCH, OFF_WATCHDOG), (OFF_TILE, STACK_LO),
+                       (STACK_HI + 1, FRAME_BYTES)):
+        if want[start:end] != got[start:end]:
+            return next(i for i in range(start, end) if want[i] != got[i])
     return -1
 
 
@@ -230,8 +234,11 @@ def doc_diff(rec: bytes, blob: bytes) -> str:
     """'' when the DOC's oscillators 0-2 match the record, else the first difference."""
     if len(blob) != ENS_BLOB:
         return f"Ensoniq state is {len(blob)} bytes, expected {ENS_BLOB}"
-    if blob[ENS_REGE1] != DOC_E1:
+    # Only bits 1–5 encode the oscillator count. GS2 reads the others high.
+    if blob[ENS_REGE1] & 0x3E != DOC_E1:
         return f"DOC $E1 expected {DOC_E1:02X} got {blob[ENS_REGE1]:02X}"
+    if blob[10] != DOC_OSCS:
+        return f"DOC enabled oscillators expected {DOC_OSCS} got {blob[10]}"
     (rate,) = struct.unpack_from("<I", blob, ENS_RATE)
     if rate != SR_INT:
         return f"DOC output rate expected {SR_INT} got {rate}"
@@ -273,17 +280,22 @@ def boot(client: Client, own: bool) -> None:
     client.wait_stopped(timeout=10.0)
 
 
-def inject(client: Client, check_mode: int) -> None:
-    write_mem_chunked(client, MEM_MAIN, HOST_ADDR, HOST_BIN.read_bytes())
+def load_images(client: Client, images: Path) -> None:
+    """Load the same fixed-address images on the emulator or the profiling bus."""
+    write_mem_chunked(client, MEM_MAIN, HOST_ADDR, (images / "lower_host.bin").read_bytes())
     for name, addr in ASSETS:
         write_mem_chunked(client, MEM_MAIN, addr, (GFX / name).read_bytes())
-    game = GAME_BIN.read_bytes()
+    game = (images / "lower_game.bin").read_bytes()
     write_mem_chunked(client, MEM_MAIN, LOWER_ADDR, game)
     if client.read_mem(MEM_MAIN, LOWER_ADDR, 64) != game[:64]:
         raise SystemExit("bank $05 did not take lower_game.bin; is the emulated IIgs RAM large enough?")
     rom = ROM_BIN.read_bytes()
     write_mem_chunked(client, MEM_MAIN, GAME, rom[:0x4000])
     write_mem_chunked(client, MEM_MAIN, GAME + 0x8000, rom[0x8000:0xA000])
+
+
+def inject(client: Client, images: Path, check_mode: int) -> None:
+    load_images(client, images)
     client.write_mem(MEM_MAIN, CHECK_MODE, bytes([check_mode]))
     install_page3_trampoline(client)
 
@@ -342,6 +354,80 @@ def check_session(client: Client, s: Session, end: int) -> bool:
     return True
 
 
+def main_loop(images: Path) -> int:
+    """Locate MainLoop in the matching Merlin listing, including saved builds."""
+    name = "lower_host.bin_Symbols.txt"
+    listing = images / "stage/host" / name
+    if not listing.exists():
+        listing = images / name
+    for line in listing.read_text().splitlines():
+        row = line.split(";")
+        if len(row) > 5 and row[0] == "Main" and row[5] == "MainLoop":
+            return HOST_ADDR + int(row[4].split("/")[1], 16)
+    raise ValueError(f"no MainLoop in {listing}")
+
+
+def time_session(client: Client, s: Session, end: int, images: Path) -> tuple[int, int]:
+    """Count actual NTSC refreshes at MainLoop, just after the VBL edge."""
+    loop = main_loop(images)
+    # The first FrameDone has just fired. The following MainLoop is the
+    # boundary for record start+1, after HUD, actor setup, sort and VBL.
+    cursor = s.start
+    ptr = STREAM
+
+    def boundary(i: int) -> int:
+        nonlocal cursor, ptr
+        count = i - cursor
+        bp = client.bp_set(kind=BP_KIND_EXEC, address=loop, domain=MEM_MAIN,
+                           ignore_count=count - 1)
+        client.continue_()
+        event = client.wait_stopped(timeout=20 + count / 15)
+        client.bp_clear(bp)
+        if event.bp_id != bp or event.c14m is None:
+            raise RuntimeError(f"missing scanner clock at frame {i}")
+        ptr += sum(map(len, s.reads[cursor + 1:i + 1]))
+        got = int.from_bytes(client.read_mem(MEM_MAIN, IO_PTR, 3), "little")
+        if got != ptr:
+            raise RuntimeError(f"{s.name} frame {i}: input cursor {got:06X}, expected {ptr:06X}")
+        off = first_diff(s.records[i], capture(client))
+        if off >= 0:
+            raise RuntimeError(f"{s.name} frame {i}: mismatch at {field(off)}")
+        bad = doc_diff(s.records[i], client.state_get(DEVICE_ID_ENSONIQ))
+        if bad:
+            raise RuntimeError(f"{s.name} frame {i}: {bad}")
+        cursor = i
+        return event.c14m
+
+    first = None
+    ticks = refreshes = 0
+    lines = ["first\tlast\tticks\trefreshes\tmaster_clocks"]
+    # $4E00 game_mode = play and $4E04 level_state = playing.
+    mode = OFF_WORK + 0x200
+    for i in range(s.start + 1, end + 2):
+        if i <= end and s.records[i][mode] == s.records[i][mode + 4] == 3:
+            if first is None:
+                first = i
+            continue
+        if first is not None and i - first > 1:
+            count = i - 1 - first
+            start = boundary(first)
+            delta = boundary(i - 1) - start
+            # Allow a little polling jitter on the leading edge of VBL.
+            elapsed = round(delta / NTSC_CLOCKS)
+            if elapsed < count or abs(delta - elapsed * NTSC_CLOCKS) > 912:
+                raise RuntimeError(f"{s.name} {first}..{i-1}: inconsistent VBL timing ({delta} clocks)")
+            ticks += count
+            refreshes += elapsed
+            print(f"{s.name} {first}..{i-1}: {count} ticks in {elapsed} refreshes")
+            lines.append(f"{first}\t{i-1}\t{count}\t{elapsed}\t{delta}")
+        first = None
+    if cursor < end:
+        boundary(end)
+    (images / f"{s.name}-timing.tsv").write_text("\n".join(lines) + "\n")
+    print(f"{s.name}: {ticks} active intervals, {refreshes-ticks} missed refreshes")
+    return ticks, refreshes - ticks
+
+
 def start_host(client: Client, tries: int = 3) -> bool:
     """CALL 768 until the first frame stops at FrameDone. GSSquared can
     drop typed keys, which leaves Applesoft waiting at its prompt."""
@@ -365,7 +451,9 @@ def main() -> int:
     ap.add_argument("sessions", nargs="*", type=Path)
     ap.add_argument("--gs2", type=Path, default=Path(os.environ.get("GSSQUARED", DEFAULT_GS2)))
     ap.add_argument("--socket", default="/tmp/gs2-mspacman-lower.sock")
+    ap.add_argument("--images", type=Path, default=DEFAULT_IMAGES)
     ap.add_argument("--frames", type=int, default=600, help="frames per session (0: all)")
+    ap.add_argument("--timing", action="store_true", help="measure active play with VBL waits")
     ap.add_argument("--play", action="store_true", help="start a fresh game and leave it running")
     ap.add_argument("--png", type=Path, help="with --play: capture the SHR screen here")
     ap.add_argument("--run-seconds", type=float, default=10.0)
@@ -374,8 +462,11 @@ def main() -> int:
     ap.add_argument("--snap", type=Path,
                     help="capture the SHR screen of an already running (--detach) emulator")
     args = ap.parse_args()
+    if args.timing and (args.play or args.snap):
+        ap.error("--timing requires a replay")
 
-    for need in [HOST_BIN, GAME_BIN, ROM_BIN] + [GFX / n for n, _ in ASSETS]:
+    bins = [args.images / "lower_host.bin", args.images / "lower_game.bin", ROM_BIN]
+    for need in bins + [GFX / n for n, _ in ASSETS]:
         if not need.is_file():
             raise SystemExit(f"missing {need}; run: make iigs-lower")
     if not args.play and not args.sessions and not args.snap:
@@ -400,7 +491,7 @@ def main() -> int:
         with Client() as client:
             client.connect(args.socket)
             boot(client, True)
-            inject(client, 0)
+            inject(client, args.images, 0)
             launch_via_basic(client)
             if args.png:
                 time.sleep(args.run_seconds)
@@ -426,34 +517,41 @@ def main() -> int:
         return 0
 
     ok = True
+    total = misses = 0
     for path in args.sessions:
         s = Session(path)
         proc = spawn_gs2(args.gs2, args.socket)
-        try:
-            with Client() as client:
-                client.connect(args.socket)
+        with Client() as client:
+            client.connect(args.socket)
+            try:
                 boot(client, True)
-                inject(client, 1)
+                inject(client, args.images, 1)
                 end = last_frame(s, args.frames)
                 preload(client, s, end)
-                client.bp_set(kind=BP_KIND_EXEC, address=FRAME_DONE, domain=MEM_MAIN)
+                if args.timing:
+                    client.write_mem(MEM_MAIN, HB + HB_REPLAY, b"\x02")
+                bp = client.bp_set(kind=BP_KIND_EXEC, address=FRAME_DONE, domain=MEM_MAIN)
                 if not start_host(client):
                     print(f"{s.name}: the host never reached FrameDone")
                     ok = False
+                elif args.timing:
+                    client.bp_clear(bp)
+                    ticks, missed = time_session(client, s, end, args.images)
+                    total += ticks
+                    misses += missed
                 else:
                     ok = check_session(client, s, end) and ok
-                try:
+            finally:
+                with suppress(ProtocolError, OSError, RuntimeError):
                     client.quit()
-                except (ProtocolError, OSError, RuntimeError):
-                    pass
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-    print("lower-iigs-check:", "ok" if ok else "FAILED")
+                proc.wait(timeout=5)
+    if args.timing:
+        print(f"lower-iigs-timing: {total} active intervals, {misses} missed refreshes")
+        if not total:
+            print("No active play measured. Increase --frames or use a gameplay recording.")
+            ok = False
+    else:
+        print("lower-iigs-check:", "ok" if ok else "FAILED")
     return 0 if ok else 1
 
 

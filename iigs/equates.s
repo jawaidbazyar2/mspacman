@@ -16,6 +16,19 @@ KBD            equ $E0C000	; bit7=strobe; 0–6=key
 KBDSTRB        equ $E0C010	; read: clear strobe; bit7=AKD (IIe/IIgs); 0–6=key
 KEYMOD         equ $E0C025	; modifiers; bit4 = key in the latch is from the keypad
 KEYMOD_PAD     equ $10
+MOTOROFF       equ $E0C0E8	; release the slot 6 motor latch on direct injection
+LANGSEL        equ $E0C02B	; bit 4 selects 50 Hz
+SPEED          equ $E0C036	; bit 7 enables the fast CPU clock
+KEYMOD_CTRL    equ $02
+VGCINT         equ $E0C023	; scan line, one second, external
+KMSTATUS       equ $E0C027	; ADB mouse, response and keyboard
+VERTCNT        equ $E0C02E	; bits 8..1 of the vertical counter
+VGCACK         equ $E0C032	; write zero to bit 5 to clear scan line
+INTEN          equ $E0C041	; Mega II VBL, quarter second and mouse
+PDL0           equ $E0C064	; bit 7 set while the horizontal timer runs
+PDL1           equ $E0C065	; vertical timer
+PTRIG          equ $E0C070	; strobe all paddle timers
+INTMGRV        equ $E10010	; native interrupt manager JML
 BUTN0          equ $E0C061	; bit7 = Open Apple (button 0) down
 BORDCOLOR      equ $E0C034	; low nibble = border
 TXTCLR         equ $E0C050
@@ -181,6 +194,7 @@ HUD_FRUIT_X    equ 252
 HUD_FRUIT_Y    equ 28
 HUD_CREDIT_X   equ 8		; CREDIT nn / FREE PLAY, under the life icons
 HUD_CREDIT_Y   equ 58
+HUD_PAUSE_Y    equ HUD_CREDIT_Y+8
 TEXT_DIGIT0    equ $30		; '0' in the text font (credit digits)
 MSPAC_LIFE_SPR equ 6		; dir W, mouth partially open ($35 = $37+H) — HUD life icon
 MAX_FRUIT_TYPE equ 7		; arcade j_8793 clamps level fruit at banana

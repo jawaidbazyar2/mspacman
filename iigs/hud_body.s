@@ -2,9 +2,8 @@
 * Side HUD (gutters) + demo score / dot eating
 *
 * Text is arcade 6×6 glyph tiles: score digits $00–$09, ASCII $40–$5B (space
-* $40). Tile art is single-ink (pen 3), so glyphs are recolored to R_PEN at
-* blit time. HUD pixels go to SHR only — sprites never reach the gutters, so
-* the BCK strip carries no HUD copy.
+* $40). Tile art is single-ink, so glyphs are recolored to COL_DIGIT at
+* blit time. HUD pixels go to SHR only. The backing strip carries no HUD copy.
 *
 	mx	%00			; force 16-bit asm (compiled blit sep must not leak)
 
@@ -25,10 +24,19 @@ HudStrCredit
 HudStrFreePlay
 	db	$46,$52,$45,$45,$40		; "FREE "
 	db	$50,$4C,$41,$59,$FF		; "PLAY"
+HudStrPaused
+	db	$50,$41,$55,$53,$45,$44,$FF	; "PAUSED"
 
 InitHUD
 * Demo state: no score, 10000 to beat, three lives, level 1 (cherry).
 	php
+	rep	#$30
+	lda	#$FFFF
+	ldx	#GLYPH_BYTES-2
+]init	sta	|SH_GLYPH,x
+	dex
+	dex
+	bpl	]init
 	sep	#$30
 	lda	#0
 	sta	>SCORE_LO
@@ -64,8 +72,6 @@ DrawHudChrome
 * Static labels; redrawn only at level start.
 	php
 	rep	#$30
-	lda	#COL_DIGIT
-	sta	<R_PEN
 	lda	#HUD_1UP_X
 	sta	<R_X
 	lda	#HUD_1UP_Y
@@ -88,8 +94,6 @@ DrawCredits
 * the two forms or dropping from 10 to 9 leaves nothing behind.
 	php
 	rep	#$30
-	lda	#COL_DIGIT
-	sta	<R_PEN
 	lda	#HUD_CREDIT_X
 	sta	<R_X
 	lda	#HUD_CREDIT_Y
@@ -130,6 +134,26 @@ DrawCredits
 	plp
 	rts
 
+* Esc toggles this line once per pause or resume. The frozen loop
+* leaves the screen alone, including the credit count above it.
+DrawPause
+	php
+	rep	#$30
+	lda	#HUD_CREDIT_X
+	sta	<R_X
+	lda	#HUD_PAUSE_Y
+	sta	<R_Y
+	lda	>DEMO_FREEZE
+	and	#$00FF
+	beq	:clear
+	ldx	#HudStrPaused
+	jsr	DrawHudString
+	bra	:done
+:clear	lda	#6
+	jsr	ClearHudGlyphs
+:done	plp
+	rts
+
 DrawHudString
 * X = code-bank offset of a $FF-terminated tile-code string; R_X/R_Y = origin.
 * Reads via DB=PHK so static ($02) and GS/OS (relocated code) both work.
@@ -162,8 +186,6 @@ DrawHudString
 DrawScore
 	php
 	rep	#$30
-	lda	#COL_DIGIT
-	sta	<R_PEN
 	lda	#HUD_SCORE_X
 	sta	<R_X
 	lda	#HUD_SCORE_Y
@@ -176,8 +198,6 @@ DrawScore
 DrawScore2
 	php
 	rep	#$30
-	lda	#COL_DIGIT
-	sta	<R_PEN
 	lda	#HUD_SCORE2_X
 	sta	<R_X
 	lda	#HUD_SCORE2_Y
@@ -190,8 +210,6 @@ DrawScore2
 Draw2UP
 	php
 	rep	#$30
-	lda	#COL_DIGIT
-	sta	<R_PEN
 	lda	#HUD_2UP_X
 	sta	<R_X
 	lda	#HUD_2UP_Y
@@ -206,8 +224,13 @@ Draw2UP
 Hide2UP
 	php
 	rep	#$30
-	lda	#COL_DIGIT
-	sta	<R_PEN
+* Clear the cached digits too. P2 can start again with the same score.
+	lda	#TILE_EMPTY
+	ldx	#HUD_SCORE_DIGITS*2-2
+]p2	sta	|SH_GLYPH+{SCORE2_OFF*4},x
+	dex
+	dex
+	bpl	]p2
 	lda	#HUD_2UP_X
 	sta	<R_X
 	lda	#HUD_2UP_Y
@@ -245,8 +268,10 @@ ClearHudGlyphs
 DrawHiscore
 	php
 	rep	#$30
-	lda	#COL_DIGIT
-	sta	<R_PEN
+* A sprite emerging from the right tunnel can reach x=251. Repaint
+* the leftmost glyph at x=248 on score changes, even when it is blank.
+	lda	#$FFFF
+	sta	|SH_GLYPH+{3*4}
 	lda	#HUD_HISCORE_X
 	sta	<R_X
 	lda	#HUD_HISCORE_Y
@@ -256,24 +281,35 @@ DrawHiscore
 	plp
 	rts
 
+* Two word-sized glyph codes per packed byte. Keep the same gaps as
+* SCORE_LO..SCORE2_HI so each score uses its existing byte offset.
+GLYPH_BYTES	equ	{SCORE2_OFF+3}*4
+SH_GLYPH	ds	GLYPH_BYTES
+
 DrawScoreBCD
 * X = byte offset from SCORE_LO (0=P1, 3=hiscore, 9=P2); R_X/R_Y = origin.
 * Six digits high→low, blanking up to HUD_BLANK_LEAD leading zeros so a fresh
 * score reads "00" like the arcade (j_2abe / j_2ace).
 	php
 	rep	#$30
-	stx	<R_BASE
+* Keep the score offset in X and the output cache cursor in Y.
+	txa
+	asl
+	asl
+	tay
 	lda	#HUD_BLANK_LEAD
-	sta	<R_IDX			; leading blanks still allowed
-	lda	#2
-	sta	<R_ACT			; byte cursor: hi, mid, lo
-]byte	lda	<R_BASE
-	clc
-	adc	<R_ACT
-	tax
+	sta	<R_IDX
+	lda	>SCORE_LO+2,x
+	jsr	:pair
+	lda	>SCORE_LO+1,x
+	jsr	:pair
 	lda	>SCORE_LO,x
-	and	#$00FF
-	sta	<R_SAVE			; BCD digit pair
+	jsr	:pair
+	plp
+	rts
+
+:pair	and	#$00FF
+	sta	<R_SAVE
 	lsr
 	lsr
 	lsr
@@ -281,32 +317,31 @@ DrawScoreBCD
 	jsr	:digit
 	lda	<R_SAVE
 	and	#$000F
-	jsr	:digit
-	lda	<R_ACT
-	dec
-	sta	<R_ACT
-	bpl	]byte
-	plp
-	rts
-* A = digit 0..9 → glyph at R_X, then advance R_X.
-:digit	cmp	#0
-	bne	:ink
+* A = digit 0..9. Only a leading zero can become a blank.
+:digit	bne	:ink
 	lda	<R_IDX
 	beq	:zero
-	dec
-	sta	<R_IDX
-	lda	#TILE_EMPTY		; blank, not a zero
+	dec	<R_IDX
+	lda	#TILE_EMPTY
 	bra	:put
 :zero	lda	#TILE_DIGIT0
 	bra	:put
-:ink	clc
+:ink	stz	<R_IDX
+	clc
 	adc	#TILE_DIGIT0
-	pha
-	lda	#0
-	sta	<R_IDX			; first inked digit ends blanking
-	pla
-:put	sta	<R_TILE
+* Compare after blanking. A pellet usually changes only the tens
+* digit of the player score and high score.
+:put	cmp	|SH_GLYPH,y
+	beq	:next
+	sta	|SH_GLYPH,y
+	sta	<R_TILE
+	phx
+	phy
 	jsr	BlitTileAbs
+	ply
+	plx
+:next	iny
+	iny
 	lda	<R_X
 	clc
 	adc	#HUD_GLYPH_W
@@ -379,76 +414,46 @@ DrawLevelFruit
 	plp
 	rts
 
+* The 2-bit source pens occupy the low two bits of each nibble.
+* Fold both bits into bit 0 to map any ink to white in four pixels
+* at once. Overlap words at offsets 0 and 1 to cover a 3-byte row.
+HUDROW	MAC
+	lda	>AST_TILES+]1,x
+	lsr
+	ora	>AST_TILES+]1,x
+	and	#COL_DIGIT*$1111
+	sta	|SHR_PIXELS+]2,y
+	lda	>AST_TILES+]1+1,x
+	lsr
+	ora	>AST_TILES+]1+1,x
+	and	#COL_DIGIT*$1111
+	sta	|SHR_PIXELS+]2+1,y
+	<<<
+
 BlitTileAbs
-* R_X (even) / R_Y = absolute screen pixel, R_TILE = tile code, R_PEN = ink.
-* Opaque 6×6 into SHR only; pen 0 stays black, so redraws need no clear.
+* R_X (even) / R_Y = absolute screen pixel, R_TILE = tile code.
 	php
 	rep	#$30
 	jsr	ScreenXY
 	lda	<R_TILE
 	and	#$00FF
 	jsr	Mul18
-	tax				; tile source offset
-	lda	#6
-	sta	<R_ROW
-	lda	<R_DEST
-	tay
+	tax
+	ldy	<R_DEST
 	phb
 	sep	#$20
 	lda	#BANK_SHR
 	pha
 	plb
-	rep	#$10			; A 8-bit for nibble work, X/Y 16-bit
-]row	lda	>AST_TILES,x
-	jsr	RemapInkByte
-	sta	$2000,y
-	inx
-	iny
-	lda	>AST_TILES,x
-	jsr	RemapInkByte
-	sta	$2000,y
-	inx
-	iny
-	lda	>AST_TILES,x
-	jsr	RemapInkByte
-	sta	$2000,y
-	inx				; X = next tile row
-	rep	#$30
-	tya
-	clc
-	adc	#S_SHR-2		; Y already walked 2 of this row
-	tay
-	lda	<R_ROW
-	dec
-	sta	<R_ROW
-	beq	:done
-	sep	#$20
-	bra	]row
-:done	plb
+	rep	#$20
+	HUDROW	0;0
+	HUDROW	3;160
+	HUDROW	6;320
+	HUDROW	9;480
+	HUDROW	12;640
+	HUDROW	15;800
+	plb
 	plp
-	rts
-
-RemapInkByte
-* A (8-bit) = one packed tile byte (two 4bpp pixels). Tile glyphs are drawn in
-* a single arcade ink pen, so any nonzero nibble becomes R_PEN.
-	pha
-	and	#$F0
-	beq	:hi0
-	lda	<R_PEN
-	asl
-	asl
-	asl
-	asl
-	bra	:lonib
-:hi0	lda	#0
-:lonib	sta	<R_BTMP
-	pla
-	and	#$0F
-	beq	:lo0
-	lda	<R_PEN
-	ora	<R_BTMP
-	rts
-:lo0	lda	<R_BTMP
 	rts
 
 DemoScoreTick
